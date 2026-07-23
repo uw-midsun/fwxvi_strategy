@@ -35,12 +35,11 @@ class SimConfig:
     horizon: float = 32400.0    # Driving time per day (s), default 9 hours
     driving_start_time: str = "09:00"
     driving_end_time: str = "18:00"
-    planner_speed_mps: float = 13.41  # 30 mph planning speed for full-tour mode
-    tour_max_days: int = 8
     vmin: float = 8.94          # Minimum speed, 20 mph
     vmax: float = 29.06         # Maximum speed, 65 mph
     method: str = "SLSQP"       # Optimization method
     max_iter: int = 2000        # Maximum iterations
+    initial_soc: float = 1.0    # Battery SOC fraction at the selected start
     min_soc: float = 0.2        # Minimum battery reserve fraction
 
     # Solar-car model parameters
@@ -72,21 +71,22 @@ class SimConfig:
     solcast_cache_ttl_s: float = 900.0
     solcast_timeout_s: float = 20.0
     route_dir: str = "data/asc_2026"
-    route_selection_mode: str = "tour"         # "tour", "segment", or "stops"
-    selected_segment_id: str = "1A"
+    route_selection_mode: str = "stops"        # "stops" or "coordinates"
+    open_ended_route: bool = False             # Maximize progress to the next Stage Point
     selected_start_stop_id: str = "minneapolis-mn"
     selected_end_stop_id: str = "la-crosse-wi"
+    selected_start_latitude: float = 44.97603152816941
+    selected_start_longitude: float = -93.233952839689
+    selected_end_latitude: float = 43.852118
+    selected_end_longitude: float = -91.265937
+    route_snap_max_distance_m: float = 2_000.0
     enable_optional_loops: bool = True
-    stage_stops_end_day: bool = False
     checkpoint_hold_s: float = 1800.0
     stage_hold_s: float = 1800.0
     loop_hold_s: float = 300.0
     end_of_day_grace_early_s: float = 900.0
-    end_of_day_grace_late_s: float = 1800.0
     loop_close_time: Optional[str] = None
     stage_close_time: Optional[str] = None
-    impound_start_time: str = "20:00"
-    impound_end_time: str = "07:00"
     enable_stationary_charging: bool = True
     # fmt: on
 
@@ -103,7 +103,6 @@ class SimConfig:
         positive_values = {
             "Timestep": self.dt,
             "Integration step": self.integration_dt,
-            "Tour speed": self.planner_speed_mps,
         }
         for label, value in positive_values.items():
             if not math.isfinite(value) or value <= 0.0:
@@ -115,14 +114,14 @@ class SimConfig:
             raise ValueError("Minimum speed must be a finite non-negative number.")
         if not math.isfinite(self.vmax) or self.vmax <= self.vmin:
             raise ValueError("Maximum speed must be greater than minimum speed.")
-        if not self.vmin <= self.planner_speed_mps <= self.vmax:
-            raise ValueError("Tour speed must be within the configured speed bounds.")
-        if self.tour_max_days < 1:
-            raise ValueError("Tour days must be at least 1.")
         if self.max_iter < 1:
             raise ValueError("Maximum optimizer iterations must be at least 1.")
+        if not math.isfinite(self.initial_soc) or not 0.0 <= self.initial_soc <= 1.0:
+            raise ValueError("Starting SOC must be between 0 and 1.")
         if not math.isfinite(self.min_soc) or not 0.0 <= self.min_soc <= 1.0:
             raise ValueError("Minimum SOC must be between 0 and 1.")
+        if self.initial_soc < self.min_soc:
+            raise ValueError("Starting SOC cannot be below the minimum SOC reserve.")
 
         positive_vehicle_values = {
             "Vehicle mass": self.vehicle_mass_kg,
@@ -159,8 +158,21 @@ class SimConfig:
             or not 0.0 <= self.regenerative_efficiency <= 1.0
         ):
             raise ValueError("Regenerative efficiency must be between 0 and 1.")
-        if self.route_selection_mode not in {"tour", "segment", "stops"}:
-            raise ValueError("Route selection mode must be tour, segment, or stops.")
+        if self.route_selection_mode not in {"stops", "coordinates"}:
+            raise ValueError("Route selection mode must be stops or coordinates.")
+        for label, value, lower, upper in (
+            ("Start latitude", self.selected_start_latitude, -90.0, 90.0),
+            ("End latitude", self.selected_end_latitude, -90.0, 90.0),
+            ("Start longitude", self.selected_start_longitude, -180.0, 180.0),
+            ("End longitude", self.selected_end_longitude, -180.0, 180.0),
+        ):
+            if not math.isfinite(value) or not lower <= value <= upper:
+                raise ValueError(f"{label} must be between {lower:g} and {upper:g}.")
+        if (
+            not math.isfinite(self.route_snap_max_distance_m)
+            or self.route_snap_max_distance_m <= 0.0
+        ):
+            raise ValueError("Route snap distance must be a finite positive number.")
 
         try:
             date.fromisoformat(self.race_start_date)
@@ -193,7 +205,6 @@ class SimConfig:
             "Stage hold": self.stage_hold_s,
             "Loop hold": self.loop_hold_s,
             "Early grace": self.end_of_day_grace_early_s,
-            "Late grace": self.end_of_day_grace_late_s,
         }.items():
             if not math.isfinite(value) or value < 0.0:
                 raise ValueError(f"{label} must be a finite non-negative number.")
@@ -212,17 +223,11 @@ class SimConfig:
             ("horizon", self.horizon, "s", "Driving time per day"),
             ("driving_start_time", self.driving_start_time, "", "Driving start time"),
             ("driving_end_time", self.driving_end_time, "", "Driving end time"),
-            (
-                "planner_speed_mps",
-                self.planner_speed_mps,
-                "m/s",
-                "Full-tour planning speed",
-            ),
-            ("tour_max_days", self.tour_max_days, "", "Maximum tour days"),
             ("vmin", self.vmin, "m/s", "Minimum speed"),
             ("vmax", self.vmax, "m/s", "Maximum speed"),
             ("method", self.method, "", "Optimization method"),
             ("max_iter", self.max_iter, "", "Max iterations"),
+            ("initial_soc", self.initial_soc, "", "Starting battery SOC fraction"),
             ("min_soc", self.min_soc, "", "Minimum battery reserve fraction"),
             ("vehicle_mass_kg", self.vehicle_mass_kg, "kg", "Vehicle mass"),
             ("drag_coefficient", self.drag_coefficient, "", "Drag coefficient"),
@@ -259,7 +264,13 @@ class SimConfig:
             ("race_start_date", self.race_start_date, "", "Race start date"),
             ("race_timezone", self.race_timezone, "", "Race timezone"),
             ("route_dir", self.route_dir, "", "Route directory"),
-            ("selected_segment_id", self.selected_segment_id, "", "Selected segment"),
+            ("route_selection_mode", self.route_selection_mode, "", "Route selection"),
+            (
+                "open_ended_route",
+                self.open_ended_route,
+                "",
+                "No endpoint / maximum route progress",
+            ),
             (
                 "enable_optional_loops",
                 self.enable_optional_loops,

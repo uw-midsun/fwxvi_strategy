@@ -102,8 +102,8 @@ route distance before grades are calculated.
 
 ## Live irradiance preparation
 
-Race simulations resolve the configured local race date, one-based tour day,
-and seconds after midnight into UTC. Before any optimizer evaluation, the app
+Race simulations resolve the configured local race date and seconds after
+midnight into UTC. Before any optimizer evaluation, the app
 fetches Solcast GHI at a bounded set of route-distance knots and freezes one
 immutable snapshot. The standard Solcast endpoint serves one location per
 request, so route spacing, location count, and a hard per-run request cap are
@@ -180,9 +180,20 @@ The exhaustive method is useful for verifying local/global methods on compact
 cases. Numerically optimized route slices should normally use the deterministic
 baseline, SLSQP, COBYLA, or Differential Evolution.
 
-The GUI's **Full Tour Plan** uses a separate multi-day checkpoint, overnight,
-and optional-loop planner. Numerical velocity-profile methods apply to test
-scenarios, individual base segments, and selected stop-to-stop ranges.
+Race-day velocity-profile methods operate on either one adjacent control
+interval or a GPS-to-GPS slice. GPS points are projected onto individual
+official base-route segments before the route is sliced, which prevents an
+input from snapping onto an artificial connector between GPX files. A
+configured maximum snap distance rejects coordinates that are not plausibly on
+the race route. GPS slices that cross an intermediate checkpoint or stage stop
+are rejected so a velocity optimization cannot silently skip a mandatory hold.
+
+The selected endpoint is a route cap. When it is unreachable within the
+driving window or SOC reserve, the deterministic fallback compares safe
+whole-timestep prefixes and returns the one with the most route progress. The
+result records the predicted stopping latitude, longitude, and cumulative base
+route distance. Starting SOC and driving-start time let the same planner be
+rerun from live race state.
 
 ## Model limitations and calibration
 
@@ -194,11 +205,11 @@ temperature effects, wind effects, traffic/stop uncertainty, and official
 Route Book timing inputs.
 
 The current optional-loop chooser is a transparent greedy planner based on
-distance per elapsed second, not a proof of the globally best multi-day loop
-sequence. Full-tour planning also stops routine driving at nominal end-of-day;
-ASC's late grace is reserved for finding a safe overnight stop and is not
-treated as free driving time. Route-specific posted speed limits are not yet in
-the GPX data, so the configured global speed bounds are planning assumptions.
+distance per elapsed second, not a proof of the globally best multi-control
+loop sequence. The application deliberately does not build a multi-day tour;
+checkpoint holds, new SOC, GPS position, and the next driving window are inputs
+to the next planning run. Route-specific posted speed limits are not yet in the
+GPX data, so the configured global speed bounds are planning assumptions.
 Small gaps between adjacent control-area GPX files are treated as zero-distance
 neutral joins: each segment's internal elevation work is preserved, but unknown
 connector distance is not invented. The Official Route Book remains the source

@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$PythonCommand = "",
+    [string]$BuildEnvironment = "",
     [switch]$SkipInstaller
 )
 
@@ -27,7 +28,12 @@ else {
     $BootstrapArgs = @()
 }
 
-$BuildEnvironment = Join-Path $RepositoryRoot ".build-venv"
+if (-not $BuildEnvironment) {
+    $BuildEnvironment = Join-Path $RepositoryRoot ".build-venv"
+}
+else {
+    $BuildEnvironment = [System.IO.Path]::GetFullPath($BuildEnvironment)
+}
 $BuildPython = Join-Path $BuildEnvironment "Scripts\python.exe"
 if (-not (Test-Path $BuildPython)) {
     & $PythonCommand @BootstrapArgs -m venv $BuildEnvironment

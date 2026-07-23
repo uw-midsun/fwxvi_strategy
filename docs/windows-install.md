@@ -62,6 +62,52 @@ Generated files are found in:
 - `installer-output/FWXVI-Strategy-Portable-<version>.zip` — portable build
 - `installer-output/FWXVI-Strategy-Setup-<version>.exe` — installer
 
+## Build from WSL
+
+PyInstaller still runs natively on Windows; the WSL wrapper invokes Windows
+PowerShell and Windows Python through WSL interoperability. It stages a clean,
+secret-free source copy on the Windows filesystem, builds and smoke-tests it,
+then removes the temporary source tree.
+
+Prerequisites:
+
+- WSL interoperability enabled (`powershell.exe` must run from the WSL shell)
+- 64-bit Python 3.11 or newer installed on Windows
+- Inno Setup 6 on Windows only when a setup installer is required
+
+From the repository root in WSL:
+
+```bash
+./packaging/windows/build-from-wsl.sh --open
+```
+
+By default, finished files are copied to
+`C:\Users\<you>\Downloads\FWXVI-Strategy`. The directly runnable application is
+`FWXVI Strategy\FWXVI Strategy.exe`; keep the entire application folder
+together because the EXE uses the adjacent bundled runtime files. The portable
+ZIP is created on every successful build. If Inno Setup is available, the same
+command also creates `FWXVI-Strategy-Setup-<version>.exe`.
+
+Useful variants:
+
+```bash
+# Never require Inno Setup; build the runnable app and portable ZIP.
+./packaging/windows/build-from-wsl.sh --skip-installer
+
+# Fail unless a setup installer can be created.
+./packaging/windows/build-from-wsl.sh --require-installer
+
+# Choose another Windows-accessible output directory.
+./packaging/windows/build-from-wsl.sh --output /mnt/c/Users/me/Desktop/FWXVI
+```
+
+The wrapper excludes `.env` files, credential exports, virtual environments,
+previous build outputs, and the local telemetry checkout from its Windows
+staging copy. Its Windows build environment is cached under
+`%USERPROFILE%\.fwxvi-strategy-build`, so subsequent builds can reuse installed
+dependencies without triggering Microsoft Store Python's Local AppData path
+virtualization.
+
 Do not add `.env`, an API key, or a local settings export to the PyInstaller data
 list. The application reads secrets at runtime; release artifacts contain no
 build-machine credentials.

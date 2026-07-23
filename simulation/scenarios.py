@@ -30,7 +30,6 @@ if __package__:
         wh_from_joules,
     )
     from .solcast import prepare_route_irradiance
-    from .tour_strategy import log_tour_plan, plan_full_tour
 else:  # pragma: no cover - supports running from simulation/
     from config import SimConfig
     from irradiance import DisabledIrradiance
@@ -50,7 +49,6 @@ else:  # pragma: no cover - supports running from simulation/
         wh_from_joules,
     )
     from solcast import prepare_route_irradiance
-    from tour_strategy import log_tour_plan, plan_full_tour
 
 OptimizeConfig = None
 OptimizationInfeasibleError = None
@@ -100,6 +98,7 @@ def run_test_scenario(
         return np.interp(d, dist_points, ghi_arr)
 
     params = config.vehicle_params()
+    initial_soc_J = config.initial_soc * params.bat_max_energy
     dt = config.dt
     horizon = getattr(config, "horizon", 28800.0)
 
@@ -114,6 +113,7 @@ def run_test_scenario(
         max_iter=config.max_iter,
         min_soc=config.min_soc,
         integration_dt=config.integration_dt,
+        initial_soc_J=initial_soc_J,
     )
 
     canonical_method = canonical_optimization_method(optimizer_method)
@@ -132,6 +132,7 @@ def run_test_scenario(
         ghi_fn,
         params,
         integration_dt=config.integration_dt,
+        initial_soc_J=initial_soc_J,
     )
     _attach_vehicle_metadata(res, params)
 
@@ -165,21 +166,21 @@ def run_raceday_scenario(
     log("Loading ASC 2026 race day scenario...")
     route_dir = _route_dir(config)
     route = load_asc_2026_route(route_dir)
-    if config.route_selection_mode == "tour":
-        route_slice = route.route_slice(route.stops[0].id, route.stops[-1].id)
-        irradiance = _prepare_raceday_irradiance(
-            route_slice, config, days=config.tour_max_days, log=log
-        )
-        params = config.vehicle_params()
-        res = plan_full_tour(route, config, irradiance, params=params, log_fn=log)
-        res.traces["irradiance"] = dict(irradiance.metadata)
-        _attach_vehicle_metadata(res, params)
-        log_tour_plan(res.traces["tour_plan"], log)
-        return res
-
     route_slice = _selected_route_slice(route, config)
     log(f"Selected route: {route_slice.label}")
     log(f"Selected distance: {route_slice.total_distance_m / 1000:.2f} km")
+    if config.open_ended_route:
+        boundary = route.stop_by_id(route_slice.end_stop_id)
+        log(
+            "No endpoint selected: maximizing safe official-route progress "
+            f"toward the next Stage Point, {boundary.name}."
+        )
+    if config.route_selection_mode == "coordinates":
+        log(
+            "GPS snap offsets: "
+            f"start {route_slice.start_snap_distance_m:.1f} m, "
+            f"end {route_slice.end_snap_distance_m:.1f} m"
+        )
 
     dist_m = route_slice.distance_m
     elevation_m = route_slice.elevation_m
@@ -208,30 +209,62 @@ def run_raceday_scenario(
     # this preserves nonlinear drivetrain/regen behavior as well as net height.
     theta_fn.breakpoints_m = dist_m
 
+    open_ended_checkpoints = (
+        _intermediate_checkpoints(route, route_slice)
+        if config.open_ended_route
+        else []
+    )
+
     def ghi_fn(d, clock_s=None):
+        distance = np.asarray(d, dtype=float)
         if clock_s is None:
-            clock_s = clock_start_s + np.zeros_like(np.asarray(d, dtype=float))
-        return irradiance.ghi(d, clock_s, day=1)
+            clock_s = clock_start_s + np.zeros_like(distance)
+        effective_clock_s = np.asarray(clock_s, dtype=float)
+        if open_ended_checkpoints:
+            hold_offset_s = np.zeros_like(distance)
+            for _, checkpoint_distance_m in open_ended_checkpoints:
+                hold_offset_s += (
+                    distance > checkpoint_distance_m + 1.0
+                ) * config.checkpoint_hold_s
+            effective_clock_s = effective_clock_s + hold_offset_s
+        return irradiance.ghi(distance, effective_clock_s, day=1)
 
     # Setup simulation
     dt = config.dt
     params = config.vehicle_params()
+    initial_soc_J = config.initial_soc * params.bat_max_energy
+    log(f"Starting SOC: {config.initial_soc * 100.0:.1f}%")
 
     optimization_method = None
     if not _is_feasible_completion_method(method):
         _require_optimizer()
         optimization_method = canonical_optimization_method(method)
-    best_vs, best_obj = _find_route_completion_profile(
-        config=config,
-        route_distance_m=route_slice.total_distance_m,
-        driving_window_s=driving_window_s,
-        theta_fn=theta_fn,
-        ghi_fn=ghi_fn,
-        params=params,
-        log=log,
-        iter_log_fn=iter_log_fn,
-        optimization_method=optimization_method,
-    )
+    cleared_checkpoints = []
+    if config.open_ended_route:
+        best_vs, best_obj, cleared_checkpoints = _find_open_ended_route_profile(
+            route=route,
+            route_slice=route_slice,
+            config=config,
+            driving_window_s=driving_window_s,
+            theta_fn=theta_fn,
+            ghi_fn=ghi_fn,
+            params=params,
+            log=log,
+            iter_log_fn=iter_log_fn,
+            optimization_method=optimization_method,
+        )
+    else:
+        best_vs, best_obj = _find_route_completion_profile(
+            config=config,
+            route_distance_m=route_slice.total_distance_m,
+            driving_window_s=driving_window_s,
+            theta_fn=theta_fn,
+            ghi_fn=ghi_fn,
+            params=params,
+            log=log,
+            iter_log_fn=iter_log_fn,
+            optimization_method=optimization_method,
+        )
 
     log(f"Optimization complete. Objective: {best_obj:.2f}")
     log("Simulating...")
@@ -244,11 +277,47 @@ def run_raceday_scenario(
         params,
         integration_dt=config.integration_dt,
         clock_start_s=clock_start_s,
+        initial_soc_J=initial_soc_J,
     )
     res.traces["route_distance_m"] = route_slice.distance_m
     res.traces["route_elevation_m"] = route_slice.elevation_m
     res.traces["route_grade_deg"] = route_slice.grade_deg
     res.traces["route_label"] = route_slice.label
+    res.traces["route_start_distance_m"] = route_slice.start_route_distance_m
+    res.traces["route_end_distance_m"] = route_slice.end_route_distance_m
+    res, hold_events = _apply_checkpoint_holds(
+        res,
+        cleared_checkpoints,
+        config,
+        params,
+        irradiance,
+    )
+    res.traces["intermediate_hold_events"] = hold_events
+    res.traces["intermediate_hold_s"] = float(
+        sum(event["duration_s"] for event in hold_events)
+    )
+    if hold_events:
+        charging_note = (
+            "with stationary solar charging"
+            if config.enable_stationary_charging
+            else "without stationary charging"
+        )
+        log(
+            f"Applied {len(hold_events)} mandatory checkpoint "
+            f"{'hold' if len(hold_events) == 1 else 'holds'} "
+            f"({res.traces['intermediate_hold_s'] / 60:.0f} min, {charging_note})."
+        )
+    planned_distance_m = min(res.final_distance_m, route_slice.total_distance_m)
+    res.traces["predicted_stop_latitude"] = float(
+        np.interp(planned_distance_m, route_slice.distance_m, route_slice.lat)
+    )
+    res.traces["predicted_stop_longitude"] = float(
+        np.interp(planned_distance_m, route_slice.distance_m, route_slice.lon)
+    )
+    if route_slice.start_route_distance_m is not None:
+        res.traces["predicted_stop_route_distance_m"] = (
+            route_slice.start_route_distance_m + planned_distance_m
+        )
     res.traces["irradiance"] = dict(irradiance.metadata)
     plot_slice = route_slice.interpolated(spacing_m=250.0)
     res.traces["route_plot_distance_m"] = plot_slice.distance_m
@@ -256,10 +325,24 @@ def run_raceday_scenario(
     res.traces["route_plot_grade_deg"] = plot_slice.grade_deg
     _attach_vehicle_metadata(res, params)
 
+    log(
+        "Predicted stopping GPS: "
+        f"{res.traces['predicted_stop_latitude']:.6f}, "
+        f"{res.traces['predicted_stop_longitude']:.6f}"
+    )
+
     _print_results(res, best_vs, params, log_fn=log)
     if config.enable_optional_loops:
         _run_loop_strategy(
-            route, route_slice, config, res, best_vs, params, irradiance, log
+            route,
+            route_slice,
+            config,
+            res,
+            best_vs,
+            params,
+            irradiance,
+            log,
+            elapsed_offset_s=res.traces["intermediate_hold_s"],
         )
 
     return res
@@ -294,9 +377,10 @@ def _print_results(
         "Final battery:         "
         f"{wh_from_joules(res.final_soc_J):.2f} Wh ({final_soc_pct:.1f}%)"
     )
-    log(f"Initial battery:       {wh_from_joules(params.bat_max_energy):.2f} Wh")
+    initial_soc_J = float(np.asarray(res.traces["Ebat_J"], dtype=float)[0])
+    log(f"Initial battery:       {wh_from_joules(initial_soc_J):.2f} Wh")
     log(
-        f"Energy consumed:       {wh_from_joules(params.bat_max_energy - res.final_soc_J):.2f} Wh"
+        f"Net battery use:       {wh_from_joules(initial_soc_J - res.final_soc_J):.2f} Wh"
     )
     log(
         f"Average speed:         {np.mean(best_vs):.2f} m/s ({np.mean(best_vs) * 3.6:.2f} km/h)"
@@ -341,8 +425,8 @@ def _require_optimizer() -> None:
         OPTIMIZER_IMPORT_ERROR = exc
         raise ImportError(
             "SciPy optimizer dependencies are unavailable in this environment. "
-            "Full-tour mode still works, but segment optimization requires a "
-            "compatible scipy/numpy install."
+            "Numerical route optimization requires a compatible scipy/numpy "
+            "install; Feasible Completion remains available."
         ) from exc
 
     OptimizeConfig = _OptimizeConfig
@@ -387,6 +471,7 @@ def _find_route_completion_profile(
     min_steps = int(np.ceil(route_distance_m / max(config.vmax * dt, 1e-9)))
     min_steps = max(1, min_steps)
     min_soc_J = config.min_soc * params.bat_max_energy
+    initial_soc_J = config.initial_soc * params.bat_max_energy
 
     best_partial = None
     infeasible_completion_steps = []
@@ -406,6 +491,7 @@ def _find_route_completion_profile(
             params,
             integration_dt=config.integration_dt,
             clock_start_s=clock_start_s,
+            initial_soc_J=initial_soc_J,
         )
         safe_partial = _safe_profile_prefix(
             partial_vs,
@@ -417,6 +503,7 @@ def _find_route_completion_profile(
             params,
             integration_dt=config.integration_dt,
             clock_start_s=clock_start_s,
+            initial_soc_J=initial_soc_J,
         )
         if safe_partial is not None:
             best_partial = safe_partial
@@ -441,6 +528,7 @@ def _find_route_completion_profile(
             params,
             integration_dt=config.integration_dt,
             clock_start_s=clock_start_s,
+            initial_soc_J=initial_soc_J,
         )
         min_soc_pct = (
             np.min(candidate_res.traces["Ebat_raw_J"])
@@ -506,6 +594,7 @@ def _find_route_completion_profile(
             params,
             integration_dt=config.integration_dt,
             clock_start_s=clock_start_s,
+            initial_soc_J=initial_soc_J,
         )
         if safe_partial is not None and (
             best_partial is None
@@ -552,6 +641,7 @@ def _find_route_completion_profile(
             params,
             integration_dt=config.integration_dt,
             clock_start_s=clock_start_s,
+            initial_soc_J=initial_soc_J,
         )
         safe_fallback = _safe_profile_prefix(
             fallback_profile,
@@ -563,12 +653,36 @@ def _find_route_completion_profile(
             params,
             integration_dt=config.integration_dt,
             clock_start_s=clock_start_s,
+            initial_soc_J=initial_soc_J,
         )
         if safe_fallback is not None and (
             best_partial is None
             or safe_fallback[1].final_distance_m > best_partial[1].final_distance_m
         ):
             best_partial = safe_fallback
+
+    if optimization_method is not None:
+        log(
+            f"Maximizing safe route progress using {optimization_method} because "
+            "the selected endpoint is infeasible."
+        )
+        try:
+            return _optimize_route_progress(
+                config,
+                route_distance_m,
+                max_steps,
+                theta_fn,
+                ghi_fn,
+                params,
+                clock_start_s,
+                optimization_method,
+                iter_log_fn,
+            )
+        except OptimizationInfeasibleError as exc:
+            log(
+                "Numerical maximum-progress search was infeasible; retaining "
+                f"the best verified constant-speed fallback. Details: {exc}"
+            )
 
     log(
         "Warning: selected route cannot be completed within the configured SOC "
@@ -656,7 +770,55 @@ def _optimize_route_horizon(
         target_distance=route_distance_m,
         integration_dt=config.integration_dt,
         clock_start_s=clock_start_s,
+        initial_soc_J=config.initial_soc * params.bat_max_energy,
         global_max_iter=global_max_iter,
+    )
+    return optimize_velocity(
+        opt_cfg,
+        theta_fn,
+        ghi_fn,
+        params,
+        iter_log_fn=iter_log_fn,
+    )
+
+
+def _optimize_route_progress(
+    config: SimConfig,
+    route_distance_m: float,
+    max_steps: int,
+    theta_fn,
+    ghi_fn,
+    params: VehicleParams,
+    clock_start_s: float,
+    optimization_method: str,
+    iter_log_fn,
+):
+    """Maximize safe distance without allowing a profile past the route cap."""
+    _require_optimizer()
+    progress_steps = max_steps
+    if config.vmin > 0.0:
+        route_limited_steps = int(
+            np.floor(route_distance_m / (config.vmin * config.dt) + 1.0e-12)
+        )
+        progress_steps = min(progress_steps, route_limited_steps)
+    if progress_steps < 1:
+        raise OptimizationInfeasibleError(
+            "The selected endpoint is closer than one minimum-speed timestep."
+        )
+
+    opt_cfg = OptimizeConfig(
+        dt=config.dt,
+        horizon=progress_steps * config.dt,
+        d0=0.0,
+        vmin=config.vmin,
+        vmax=config.vmax,
+        method=optimization_method,
+        max_iter=config.max_iter,
+        min_soc=config.min_soc,
+        max_distance=route_distance_m,
+        integration_dt=config.integration_dt,
+        clock_start_s=clock_start_s,
+        initial_soc_J=config.initial_soc * params.bat_max_energy,
     )
     return optimize_velocity(
         opt_cfg,
@@ -678,6 +840,7 @@ def _safe_profile_prefix(
     *,
     integration_dt: float | None,
     clock_start_s: float,
+    initial_soc_J: float,
 ) -> tuple[np.ndarray, SimResult] | None:
     """Return the longest whole-timestep prefix that respects pathwise SOC."""
 
@@ -705,6 +868,7 @@ def _safe_profile_prefix(
         params,
         integration_dt=integration_dt,
         clock_start_s=clock_start_s,
+        initial_soc_J=initial_soc_J,
     )
     if np.min(safe_result.traces["Ebat_raw_J"]) < min_soc_J - tolerance_J:
         raise RuntimeError(
@@ -714,8 +878,19 @@ def _safe_profile_prefix(
 
 
 def _selected_route_slice(route, config: SimConfig):
-    if config.route_selection_mode == "tour":
-        return route.route_slice(route.stops[0].id, route.stops[-1].id)
+    if config.open_ended_route:
+        if config.route_selection_mode == "stops":
+            return route.route_slice_to_next_stage(config.selected_start_stop_id)
+        if config.route_selection_mode == "coordinates":
+            return route.route_slice_from_coordinate_to_next_stage(
+                config.selected_start_latitude,
+                config.selected_start_longitude,
+                max_snap_distance_m=config.route_snap_max_distance_m,
+            )
+        raise ValueError(
+            f"Unsupported route selection mode: {config.route_selection_mode}"
+        )
+
     if config.route_selection_mode == "stops":
         stop_ids = [stop.id for stop in route.stops]
         try:
@@ -727,12 +902,237 @@ def _selected_route_slice(route, config: SimConfig):
             raise ValueError(
                 "Numerical stop-to-stop optimization supports adjacent controls "
                 "only because intermediate mandatory holds require a stop-aware "
-                "timeline. Choose adjacent stops or use Full Tour Plan."
+                "timeline. Choose adjacent controls or use GPS locations within "
+                "one control interval."
             )
         return route.route_slice(
             config.selected_start_stop_id, config.selected_end_stop_id
         )
-    return route.segment_slice(config.selected_segment_id)
+    if config.route_selection_mode == "coordinates":
+        return route.route_slice_between_coordinates(
+            config.selected_start_latitude,
+            config.selected_start_longitude,
+            config.selected_end_latitude,
+            config.selected_end_longitude,
+            max_snap_distance_m=config.route_snap_max_distance_m,
+        )
+    raise ValueError(f"Unsupported route selection mode: {config.route_selection_mode}")
+
+
+def _intermediate_checkpoints(route, route_slice):
+    """Return checkpoint stops and their distances within a selected slice."""
+    if route_slice.start_route_distance_m is None:
+        return []
+    start_distance_m = float(route_slice.start_route_distance_m)
+    end_distance_m = start_distance_m + route_slice.total_distance_m
+    checkpoints = []
+    for stop in route.stops:
+        if (
+            stop.kind == "checkpoint"
+            and stop.route_distance_m is not None
+            and start_distance_m + 1.0
+            < stop.route_distance_m
+            < end_distance_m - 1.0
+        ):
+            checkpoints.append(
+                (stop, float(stop.route_distance_m - start_distance_m))
+            )
+    return checkpoints
+
+
+def _find_open_ended_route_profile(
+    *,
+    route,
+    route_slice,
+    config,
+    driving_window_s,
+    theta_fn,
+    ghi_fn,
+    params,
+    log,
+    iter_log_fn,
+    optimization_method,
+):
+    """Maximize legal Stage progress while reserving passed checkpoint holds."""
+    checkpoints = _intermediate_checkpoints(route, route_slice)
+    applied_hold_count = 0
+
+    for _ in range(len(checkpoints) + 2):
+        moving_window_s = (
+            driving_window_s - applied_hold_count * config.checkpoint_hold_s
+        )
+        if moving_window_s < config.dt:
+            raise RuntimeError(
+                "Mandatory checkpoint holds leave less than one driving timestep."
+            )
+        if applied_hold_count:
+            log(
+                f"Reserving {applied_hold_count * config.checkpoint_hold_s / 60:.0f} "
+                f"min for {applied_hold_count} mandatory checkpoint "
+                f"{'hold' if applied_hold_count == 1 else 'holds'}."
+            )
+
+        best_vs, best_obj = _find_route_completion_profile(
+            config=config,
+            route_distance_m=route_slice.total_distance_m,
+            driving_window_s=moving_window_s,
+            theta_fn=theta_fn,
+            ghi_fn=ghi_fn,
+            params=params,
+            log=log,
+            iter_log_fn=iter_log_fn,
+            optimization_method=optimization_method,
+        )
+        preview = simulate(
+            best_vs,
+            config.dt,
+            0.0,
+            theta_fn,
+            ghi_fn,
+            params,
+            integration_dt=config.integration_dt,
+            clock_start_s=time_to_seconds(config.driving_start_time),
+            initial_soc_J=config.initial_soc * params.bat_max_energy,
+        )
+        cleared_count = sum(
+            preview.final_distance_m > checkpoint_distance_m + 1.0
+            for _, checkpoint_distance_m in checkpoints
+        )
+        if cleared_count == applied_hold_count:
+            return best_vs, best_obj, checkpoints[:cleared_count]
+        if cleared_count > applied_hold_count:
+            applied_hold_count = cleared_count
+            continue
+
+        # The reduced driving window reaches the next checkpoint but cannot
+        # legally continue after serving its hold. Finishing at that control
+        # is still valid and requires no same-day hold there.
+        checkpoint, checkpoint_distance_m = checkpoints[cleared_count]
+        log(
+            f"Range is checkpoint-limited; planning arrival at {checkpoint.name} "
+            "without assuming time to depart after its mandatory hold."
+        )
+        moving_window_s = (
+            driving_window_s - cleared_count * config.checkpoint_hold_s
+        )
+        best_vs, best_obj = _find_route_completion_profile(
+            config=config,
+            route_distance_m=checkpoint_distance_m,
+            driving_window_s=moving_window_s,
+            theta_fn=theta_fn,
+            ghi_fn=ghi_fn,
+            params=params,
+            log=log,
+            iter_log_fn=iter_log_fn,
+            optimization_method=optimization_method,
+        )
+        preview = simulate(
+            best_vs,
+            config.dt,
+            0.0,
+            theta_fn,
+            ghi_fn,
+            params,
+            integration_dt=config.integration_dt,
+            clock_start_s=time_to_seconds(config.driving_start_time),
+            initial_soc_J=config.initial_soc * params.bat_max_energy,
+        )
+        actually_cleared = [
+            item
+            for item in checkpoints
+            if preview.final_distance_m > item[1] + 1.0
+        ]
+        return best_vs, best_obj, actually_cleared
+
+    raise RuntimeError("Open-ended checkpoint planning did not converge.")
+
+
+def _apply_checkpoint_holds(res, checkpoints, config, params, irradiance):
+    """Apply intermediate checkpoint charging and return plot-ready hold data."""
+    hold_s = config.checkpoint_hold_s
+    if not checkpoints or hold_s <= 0.0:
+        return res, []
+    distance_m = np.asarray(res.traces.get("distance_m", []), dtype=float)
+    clock_s = np.asarray(res.traces.get("clock_s", []), dtype=float)
+    raw_energy_J = np.asarray(
+        res.traces.get("Ebat_raw_J", []), dtype=float
+    ).copy()
+    net_energy_J = np.asarray(res.traces.get("E_net_J", []), dtype=float)
+    point_count = min(len(distance_m), len(clock_s), len(raw_energy_J))
+    if point_count < 2:
+        return res, []
+
+    checkpoint_by_boundary = {}
+    events = []
+    for index, (stop, checkpoint_distance_m) in enumerate(checkpoints):
+        boundary = int(
+            np.searchsorted(
+                distance_m[:point_count],
+                checkpoint_distance_m,
+                side="left",
+            )
+        )
+        boundary = min(max(boundary, 1), point_count - 1)
+        moving_clock_s = float(
+            np.interp(
+                checkpoint_distance_m,
+                distance_m[:point_count],
+                clock_s[:point_count],
+            )
+        )
+        start_clock_s = moving_clock_s + index * hold_s
+        event = {
+            "name": stop.name,
+            "distance_m": float(checkpoint_distance_m),
+            "start_clock_s": start_clock_s,
+            "duration_s": float(hold_s),
+        }
+        checkpoint_by_boundary.setdefault(boundary, []).append(event)
+        events.append(event)
+
+    interval_count = min(point_count - 1, len(net_energy_J))
+    adjusted_raw_J = raw_energy_J.copy()
+    adjusted_raw_J[0] = raw_energy_J[0]
+    for interval in range(interval_count):
+        for event in checkpoint_by_boundary.get(interval, []):
+            event["start_soc_J"] = float(adjusted_raw_J[interval])
+            adjusted_raw_J[interval] = _charge_at_position(
+                adjusted_raw_J[interval],
+                event["start_clock_s"],
+                event["duration_s"],
+                event["distance_m"],
+                day=1,
+                config=config,
+                params=params,
+                irradiance=irradiance,
+            )
+            event["end_soc_J"] = float(adjusted_raw_J[interval])
+        adjusted_raw_J[interval + 1] = min(
+            params.bat_max_energy,
+            adjusted_raw_J[interval] - net_energy_J[interval],
+        )
+
+    res.traces["Ebat_raw_J"] = adjusted_raw_J
+    res.traces["Ebat_J"] = np.clip(
+        adjusted_raw_J, 0.0, params.bat_max_energy
+    )
+    battery_energy_J = adjusted_raw_J[:-1] - adjusted_raw_J[1:]
+    res.traces["E_battery_J"] = battery_energy_J
+    timestep_s = np.diff(np.asarray(res.traces["time_s"], dtype=float))
+    power_count = min(len(battery_energy_J), len(timestep_s))
+    res.traces["P_battery_W"] = (
+        battery_energy_J[:power_count] / timestep_s[:power_count]
+    )
+    energy_count = min(len(battery_energy_J), len(net_energy_J))
+    curtailed_charge_J = np.maximum(
+        battery_energy_J[:energy_count] - net_energy_J[:energy_count],
+        0.0,
+    )
+    res.traces["E_curtailed_charge_J"] = curtailed_charge_J
+    res.traces["P_curtailed_charge_W"] = (
+        curtailed_charge_J[:power_count] / timestep_s[:power_count]
+    )
+    return res._replace(final_soc_J=float(adjusted_raw_J[-1])), events
 
 
 def _prepare_raceday_irradiance(route_slice, config: SimConfig, days: int, log):
@@ -749,14 +1149,27 @@ def _prepare_raceday_irradiance(route_slice, config: SimConfig, days: int, log):
 
 
 def _run_loop_strategy(
-    route, route_slice, config, res, best_vs, params, irradiance, log
+    route,
+    route_slice,
+    config,
+    res,
+    best_vs,
+    params,
+    irradiance,
+    log,
+    *,
+    elapsed_offset_s=0.0,
 ) -> None:
     if res.final_distance_m + 1.0 < route_slice.total_distance_m:
         log("Optional loops skipped: selected base route was not fully completed.")
         return
 
     destination_stop_id = route_slice.end_stop_id
-    destination_stop = route.stop_by_id(destination_stop_id)
+    try:
+        destination_stop = route.stop_by_id(destination_stop_id)
+    except KeyError:
+        log("Optional loops skipped: the selected GPS endpoint is not a control.")
+        return
     loops = route.loops_for_stop(destination_stop_id)
     if not loops:
         log(f"No optional loops associated with {destination_stop.name}.")
@@ -764,7 +1177,7 @@ def _run_loop_strategy(
 
     elapsed_to_base_s = _elapsed_to_distance(
         res, route_slice.total_distance_m, config.dt
-    )
+    ) + elapsed_offset_s
     hold_s = (
         config.stage_hold_s
         if destination_stop.kind == "stage_stop"
@@ -800,12 +1213,13 @@ def _run_loop_strategy(
         longitude = np.interp(distance, loop.track.distance_m, loop.track.lon)
         return irradiance.ghi_at_coordinates(latitude, longitude, clock_s, day=1)
 
+    loop_speed_mps = _loop_planning_speed(best_vs, config)
     strategy = choose_loop_strategy(
         loops=loops,
         remaining_time_s=remaining_s,
         starting_soc_J=loop_start_soc_J,
         min_soc_J=min_soc_J,
-        average_speed_mps=config.vmin,
+        average_speed_mps=loop_speed_mps,
         loop_hold_s=config.loop_hold_s,
         clock_start_s=loop_start_clock_s,
         latest_loop_start_s=latest_loop_start_s,
@@ -822,6 +1236,10 @@ def _run_loop_strategy(
             irradiance=irradiance,
         ),
     )
+    res.traces["loop_required_hold_s"] = float(hold_s)
+    res.traces["loop_start_clock_s"] = float(loop_start_clock_s)
+    res.traces["loop_start_soc_J"] = float(loop_start_soc_J)
+    res.traces["loop_destination_name"] = destination_stop.name
     res.traces["loop_strategy"] = strategy
 
     log(f"{'-' * 50}")
@@ -829,6 +1247,7 @@ def _run_loop_strategy(
     log(f"{'-' * 50}")
     log(f"Location:              {destination_stop.name}")
     log(f"Required hold:         {hold_s / 60:.1f} min")
+    log(f"Loop planning speed:   {loop_speed_mps * 3.6:.1f} km/h (base-route average)")
     log(f"Loop distance:         {strategy.official_distance_m / 1000:.2f} km")
     log(f"Loop elapsed:          {strategy.elapsed_s / 3600:.2f} h")
     if strategy.actions:
@@ -852,6 +1271,15 @@ def _run_loop_strategy(
         log("Rejected loop attempts:")
         for reason in dict.fromkeys(strategy.rejected_reasons):
             log(f"- {reason}")
+
+
+def _loop_planning_speed(best_vs, config: SimConfig) -> float:
+    """Use the optimized base-route pace as the optional-loop starting point."""
+    speeds = np.asarray(best_vs, dtype=float).reshape(-1)
+    speeds = speeds[np.isfinite(speeds)]
+    if not len(speeds):
+        return float(config.vmin)
+    return float(np.clip(np.mean(speeds), config.vmin, config.vmax))
 
 
 def _charge_at_position(

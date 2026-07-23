@@ -47,8 +47,8 @@ The app offers several complementary speed-profile methods:
 
 Every numerical method uses the same speed, distance, and pathwise minimum-SOC
 checks, and returned candidates are simulated again before acceptance.
-Full-tour mode uses its dedicated multi-day checkpoint/loop planner; choose a
-base segment or stop range in the GUI to apply one of the numerical methods.
+Race-day planning applies those methods to either one adjacent control interval
+or a GPS-to-GPS slice of the official base route.
 
 ## Run from source
 
@@ -67,12 +67,19 @@ Windows developers can use the equivalent PowerShell commands, or install the
 packaged desktop build described below.
 
 The GUI defaults to the ASC 2026 route data in `data/asc_2026`, with a 9 AM
-to 6 PM driving window, full-tour planning, segment or adjacent-control
-selection, an elevation tab, and live Solcast GHI for the configured race date
-and Central-time route clock. Full-tour mode proposes an end point, models
-checkpoint/stage holds, overnight carryover, and recommends valid optional
-loops when they fit the remaining time and SOC budget. Use Full Tour Plan for
-ranges spanning intermediate controls so their mandatory holds are included.
+to 6 PM driving window, adjacent-control selection, an elevation tab, and live
+Solcast GHI for the configured race date and Central-time route clock. It also
+accepts start/end GPS coordinates, projects both onto the nearest official base
+route segment, and plans only the forward route slice between them. Starting
+SOC is configurable for plans made from the car's current race position. A GPS
+slice cannot cross an intermediate mandatory control; that control must end the
+run so its hold and updated state become inputs to the next plan.
+
+Each run is intentionally bounded by the selected destination. If the car
+cannot reach it within the driving window and SOC reserve, the planner returns
+the furthest verified-safe partial profile and reports its predicted stopping
+GPS coordinate. Control-to-control runs remain adjacent because intermediate
+mandatory holds require their own timed planning step.
 
 Configuration is split into **Run**, **Car**, and **Solar** tabs. The Car and
 Solar tabs expose total mass, usable battery capacity, drag coefficient,
@@ -140,6 +147,17 @@ Windows with:
 .\packaging\windows\build.ps1
 ```
 
+From WSL, run the native Windows build through the included wrapper:
+
+```bash
+./packaging/windows/build-from-wsl.sh --open
+```
+
+This uses Windows Python rather than attempting to cross-compile under Linux.
+The runnable application and portable ZIP are written to the Windows user's
+`Downloads\FWXVI-Strategy` folder. A setup installer is also produced when
+Inno Setup 6 is installed on Windows.
+
 See [Windows installation and distribution](docs/windows-install.md) for the
 installer, portable build, SmartScreen, and release instructions.
 
@@ -162,5 +180,6 @@ higher-fidelity version should also add motor efficiency maps, pack
 voltage/current limits, array incidence/temperature effects, wind effects,
 traffic stops, route-specific posted speed limits, and official Route Book
 timing data. The optional-loop chooser is currently greedy rather than a global
-multi-day optimizer, and routine full-tour driving stops conservatively at the
-nominal end-of-day time.
+multi-control optimizer. Race-day state is advanced explicitly by starting a
+new run from the current GPS point, time, and SOC; the app does not maintain a
+multi-day tour timeline.

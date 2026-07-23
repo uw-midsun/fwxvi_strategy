@@ -34,7 +34,8 @@ YAML-based test data loader for mock scenarios.
 
 ## simulation.route
 
-ASC 2026 GPX route parsing, stop/segment/loop data models, and driving-window helpers.
+ASC 2026 GPX route parsing, GPS-to-route projection, route slicing,
+stop/segment/loop data models, and driving-window helpers.
 
 ::: simulation.route
 
@@ -55,9 +56,3 @@ Authenticated Solcast retrieval, validation, caching, and snapshot preparation.
 Optional loop strategy selection and loop energy estimation.
 
 ::: simulation.loop_strategy
-
-## simulation.tour_strategy
-
-ASC tour-day planning, overnight stop recommendations, and checkpoint/stage loop decisions.
-
-::: simulation.tour_strategy

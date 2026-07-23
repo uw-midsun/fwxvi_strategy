@@ -11,6 +11,7 @@ import simulation.scenarios as scenarios_module
 from simulation.scenarios import (
     _elapsed_to_distance,
     _find_route_completion_profile,
+    _loop_planning_speed,
     _selected_route_slice,
 )
 from simulation.simulation import SimResult, VehicleParams, simulate
@@ -22,6 +23,13 @@ def _zeros(values, *args):
 
 
 class OptimizerScenarioTests(unittest.TestCase):
+    def test_loop_planning_speed_uses_optimized_route_average_within_limits(self):
+        config = SimConfig(vmin=8.0, vmax=20.0)
+
+        self.assertEqual(_loop_planning_speed([10.0, 14.0, 18.0], config), 14.0)
+        self.assertEqual(_loop_planning_speed([30.0, 40.0], config), 20.0)
+        self.assertEqual(_loop_planning_speed([], config), 8.0)
+
     def test_non_adjacent_stop_range_is_rejected_instead_of_skipping_holds(self):
         route = SimpleNamespace(
             stops=[
@@ -40,6 +48,24 @@ class OptimizerScenarioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "intermediate mandatory holds"):
             _selected_route_slice(route, config)
 
+    def test_open_ended_selection_ignores_configured_end_and_uses_stage_boundary(self):
+        expected = object()
+        called = []
+        route = SimpleNamespace(
+            route_slice_to_next_stage=lambda start_id: (
+                called.append(start_id) or expected
+            )
+        )
+        config = SimConfig(
+            route_selection_mode="stops",
+            open_ended_route=True,
+            selected_start_stop_id="start",
+            selected_end_stop_id="ignored-end",
+        )
+
+        self.assertIs(_selected_route_slice(route, config), expected)
+        self.assertEqual(called, ["start"])
+
     def test_test_scenario_does_not_simulate_an_infeasible_optimizer_result(self):
         scenarios_module._require_optimizer()
         messages = []
@@ -53,11 +79,14 @@ class OptimizerScenarioTests(unittest.TestCase):
         )
         test_path = str(Path(__file__).with_name("test1.csv"))
 
-        with patch.object(
-            scenarios_module,
-            "optimize_velocity",
-            side_effect=OptimizationInfeasibleError("no feasible profile"),
-        ), patch.object(scenarios_module, "simulate") as simulate_mock:
+        with (
+            patch.object(
+                scenarios_module,
+                "optimize_velocity",
+                side_effect=OptimizationInfeasibleError("no feasible profile"),
+            ),
+            patch.object(scenarios_module, "simulate") as simulate_mock,
+        ):
             with self.assertRaisesRegex(
                 OptimizationInfeasibleError, "no feasible profile"
             ):
@@ -177,6 +206,45 @@ class OptimizerScenarioTests(unittest.TestCase):
         )
         self.assertTrue(any("verified safe partial" in msg for msg in messages))
 
+    def test_maximum_progress_optimizer_uses_route_cap_and_starting_soc(self):
+        scenarios_module._require_optimizer()
+        config = SimConfig(
+            dt=10.0,
+            integration_dt=5.0,
+            vmin=1.0,
+            vmax=3.0,
+            initial_soc=0.63,
+            min_soc=0.2,
+        )
+        params = VehicleParams(bat_max_energy=1_000.0)
+        captured = []
+
+        def fake_optimize(opt_cfg, *args, **kwargs):
+            del args, kwargs
+            captured.append(opt_cfg)
+            return np.full(4, 2.0), -80.0
+
+        with patch.object(
+            scenarios_module, "optimize_velocity", side_effect=fake_optimize
+        ):
+            speeds, objective = scenarios_module._optimize_route_progress(
+                config,
+                route_distance_m=80.0,
+                max_steps=4,
+                theta_fn=_zeros,
+                ghi_fn=_zeros,
+                params=params,
+                clock_start_s=9 * 3600.0,
+                optimization_method="SLSQP",
+                iter_log_fn=lambda _message: None,
+            )
+
+        np.testing.assert_allclose(speeds, 2.0)
+        self.assertEqual(objective, -80.0)
+        self.assertEqual(captured[0].max_distance, 80.0)
+        self.assertIsNone(captured[0].target_distance)
+        self.assertEqual(captured[0].initial_soc_J, 630.0)
+
     def test_numerical_method_can_recover_an_earlier_constant_infeasible_horizon(self):
         scenarios_module._require_optimizer()
         messages = []
@@ -214,8 +282,11 @@ class OptimizerScenarioTests(unittest.TestCase):
             optimized_horizons.append(cfg.horizon)
             return np.asarray([3.0, 3.0, 1.5]), -75.0
 
-        with patch.object(scenarios_module, "simulate", side_effect=fake_simulate), patch.object(
-            scenarios_module, "optimize_velocity", side_effect=fake_optimize
+        with (
+            patch.object(scenarios_module, "simulate", side_effect=fake_simulate),
+            patch.object(
+                scenarios_module, "optimize_velocity", side_effect=fake_optimize
+            ),
         ):
             speeds, _ = _find_route_completion_profile(
                 config=config,
@@ -231,7 +302,9 @@ class OptimizerScenarioTests(unittest.TestCase):
 
         np.testing.assert_allclose(speeds, [3.0, 3.0, 1.5])
         self.assertEqual(optimized_horizons, [30.0])
-        self.assertTrue(any("Selected earlier optimized 3-step" in msg for msg in messages))
+        self.assertTrue(
+            any("Selected earlier optimized 3-step" in msg for msg in messages)
+        )
 
 
 if __name__ == "__main__":

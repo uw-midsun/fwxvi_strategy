@@ -91,6 +91,7 @@ class OptimizeConfig:
     target_distance: float | None = None
     integration_dt: float | None = None
     clock_start_s: float = 0.0
+    initial_soc_J: float | None = None
     soc_objective_weight: float = 1.0
     distance_tolerance_m: float = 1.0
     solver_tolerance: float = 1.0e-7
@@ -178,6 +179,10 @@ def validate_optimize_config(
         _require_finite("integration_dt", cfg.integration_dt)
         if cfg.integration_dt <= 0.0:
             raise ValueError("integration_dt must be greater than zero when set.")
+    if cfg.initial_soc_J is not None:
+        _require_finite("initial_soc_J", cfg.initial_soc_J)
+        if cfg.initial_soc_J < 0.0:
+            raise ValueError("initial_soc_J cannot be negative.")
 
     _require_positive_integer("max_iter", cfg.max_iter)
     _require_positive_integer("population_size", cfg.population_size)
@@ -236,6 +241,11 @@ def validate_optimize_config(
         _require_finite("bat_max_energy", params.bat_max_energy)
         if params.bat_max_energy <= 0.0:
             raise ValueError("Vehicle battery capacity must be greater than zero.")
+        if (
+            cfg.initial_soc_J is not None
+            and cfg.initial_soc_J > params.bat_max_energy
+        ):
+            raise ValueError("initial_soc_J cannot exceed battery capacity.")
 
     # Validate the method here too so configuration failures occur before any
     # expensive simulation or SciPy import.
@@ -472,6 +482,7 @@ class _ProfileEvaluator:
             self.params,
             integration_dt=self.cfg.integration_dt,
             clock_start_s=self.cfg.clock_start_s,
+            initial_soc_J=self.cfg.initial_soc_J,
         )
         raw_battery = np.asarray(result.traces["Ebat_raw_J"], dtype=float)
         if raw_battery.size < 2 or not np.all(np.isfinite(raw_battery)):
