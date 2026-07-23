@@ -20,7 +20,7 @@ def _smoke_test() -> int:
     import numpy
     import requests
     import scipy
-    from PyQt5.QtCore import QT_VERSION_STR
+    from PyQt5.QtCore import QSettings, QT_VERSION_STR
     from zoneinfo import ZoneInfo
 
     from simulation.route import load_asc_2026_route
@@ -45,6 +45,20 @@ def _smoke_test() -> int:
     probe.unlink()
     if not Path(requests.certs.where()).is_file():
         raise RuntimeError("The packaged HTTPS CA bundle could not be resolved")
+
+    settings = QSettings(
+        QSettings.NativeFormat,
+        QSettings.UserScope,
+        "Midnight Sun Solar Car Team",
+        "FWXVI Strategy",
+    )
+    probe_key = "packaging-smoke-test"
+    settings.setValue(probe_key, "ok")
+    settings.sync()
+    if settings.status() != QSettings.NoError or settings.value(probe_key) != "ok":
+        raise RuntimeError("Per-user persistent application settings are unavailable")
+    settings.remove(probe_key)
+    settings.sync()
 
     # Resolve the backend as well as importing keyring. In a frozen Windows
     # build, require the actual Credential Manager implementation rather than

@@ -960,7 +960,7 @@ def _log_iteration(
         f"  Iter {iteration:4d} | "
         f"dist={evaluation.result.final_distance_m / 1000.0:.2f} km | "
         f"SOC={_soc_percent(evaluation, params):.1f}% | "
-        f"avg_v={float(np.mean(evaluation.speeds)):.2f} m/s | {status}"
+        f"avg_v={float(np.mean(evaluation.speeds)) * 3.6:.2f} km/h | {status}"
     )
 
 

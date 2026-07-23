@@ -35,7 +35,7 @@ def test_mock_csv_runs_and_outputs():
     print(f"{'=' * 60}")
     print(f"Simulation timestep:     {dt:.1f} s")
     print(f"Number of steps:         {N_steps}")
-    print(f"Average speed:           {np.mean(v):.2f} m/s")
+    print(f"Average speed:           {np.mean(v) * 3.6:.2f} km/h")
     print(f"Final distance:          {res.final_distance_m / 1000:.2f} km")
     print(f"Final SOC:               {res.final_soc_J / 3600:.2f} Wh")
     print(f"Initial battery energy:  {params.bat_max_energy / 3600:.2f} Wh")

@@ -1,14 +1,27 @@
 import numpy as np
 import pytest
+from types import SimpleNamespace
 
 from simulation.config import SimConfig
+from simulation.irradiance import ConstantIrradiance
 from simulation.loop_strategy import choose_loop_strategy
 from simulation.route import (
+    ASC_2026_CHECKPOINT_HOLD_S,
+    ASC_2026_LOOP_HOLD_S,
+    ASC_2026_MAX_SPEED_MPS,
+    ASC_2026_MIN_HIGHWAY_SPEED_MPS,
     driving_window_seconds,
     load_asc_2026_route,
     time_to_seconds,
 )
-from simulation.scenarios import run_raceday_scenario
+from simulation.scenarios import (
+    _checkpoint_events_for_result,
+    _charge_at_position,
+    _effective_driving_end_clock_s,
+    _validate_asc_2026_operating_limits,
+    _validate_official_start_floor,
+    run_raceday_scenario,
+)
 from simulation.simulation import VehicleParams, simulate
 
 
@@ -72,6 +85,106 @@ def test_stops_and_loops_are_associated_to_route_locations():
 
     lacrosse_loops = route.loops_for_stop("la-crosse-wi")
     assert [loop.id for loop in lacrosse_loops] == ["A"]
+
+
+def test_official_2026_control_timing_is_attached_to_route_stops():
+    route = load_asc_2026_route()
+    la_crosse = route.stop_by_id("la-crosse-wi").timing
+    normal = route.stop_by_id("normal-il").timing
+    amarillo = route.stop_by_id("amarillo-tx").timing
+
+    assert la_crosse is not None
+    assert la_crosse.mandatory_hold_s == ASC_2026_CHECKPOINT_HOLD_S
+    assert la_crosse.open_at.isoformat(timespec="minutes") == "2026-07-25T11:45"
+    assert (
+        la_crosse.earliest_release_at.isoformat(timespec="minutes")
+        == "2026-07-25T14:30"
+    )
+    assert la_crosse.loop_close_at.isoformat(timespec="minutes") == ("2026-07-25T15:30")
+    assert normal.earliest_release_at.isoformat(timespec="minutes") == (
+        "2026-07-27T11:00"
+    )
+    assert amarillo.open_at.isoformat(timespec="minutes") == "2026-08-01T12:00"
+    assert amarillo.close_at.isoformat(timespec="minutes") == "2026-08-01T16:00"
+    assert SimConfig().vmin == pytest.approx(ASC_2026_MIN_HIGHWAY_SPEED_MPS)
+    assert SimConfig().vmax == pytest.approx(ASC_2026_MAX_SPEED_MPS)
+    assert SimConfig().loop_hold_s == pytest.approx(ASC_2026_LOOP_HOLD_S)
+
+
+def test_checkpoint_stop_waits_for_open_and_earliest_release_but_closed_one_does_not():
+    route = load_asc_2026_route()
+    checkpoint = route.stop_by_id("la-crosse-wi")
+    config = SimConfig(race_start_date="2026-07-25")
+    result = SimpleNamespace(
+        traces={
+            "distance_m": np.asarray([0.0, 100.0]),
+            "clock_s": np.asarray([9.0 * 3600.0, 12.0 * 3600.0]),
+        }
+    )
+
+    events = _checkpoint_events_for_result(result, [(checkpoint, 100.0)], config)
+
+    assert len(events) == 1
+    assert events[0]["mandatory_hold_s"] == pytest.approx(30.0 * 60.0)
+    assert events[0]["duration_s"] == pytest.approx(2.5 * 3600.0)
+    assert events[0]["release_wait_s"] == pytest.approx(2.0 * 3600.0)
+
+    result.traces["clock_s"][-1] = time_to_seconds("15:01")
+    assert _checkpoint_events_for_result(result, [(checkpoint, 100.0)], config) == []
+
+
+def test_race_plans_enforce_speed_release_and_stage_close_floors():
+    route = load_asc_2026_route()
+    with pytest.raises(ValueError, match="America/Chicago"):
+        _validate_asc_2026_operating_limits(SimConfig(race_timezone="America/Toronto"))
+    with pytest.raises(ValueError, match="65 mph"):
+        _validate_asc_2026_operating_limits(
+            SimConfig(vmax=ASC_2026_MAX_SPEED_MPS + 0.01)
+        )
+    with pytest.raises(ValueError, match="20 mph"):
+        _validate_asc_2026_operating_limits(
+            SimConfig(vmin=ASC_2026_MIN_HIGHWAY_SPEED_MPS - 0.01)
+        )
+
+    rolla_leg = route.route_slice("rolla-mo", "carthage-mo")
+    with pytest.raises(ValueError, match="15:30"):
+        _validate_official_start_floor(
+            route,
+            rolla_leg,
+            SimConfig(
+                race_start_date="2026-07-28",
+                driving_start_time="15:15",
+            ),
+        )
+
+    final_leg = route.route_slice("elk-city-ok", "amarillo-tx")
+    assert _effective_driving_end_clock_s(
+        route,
+        final_leg,
+        SimConfig(race_start_date="2026-08-01", driving_end_time="18:00"),
+    ) == pytest.approx(16.0 * 3600.0)
+
+
+def test_stationary_solar_charging_stops_at_battery_impound():
+    config = SimConfig(integration_dt=30.0 * 60.0)
+    params = VehicleParams(
+        solar_area=1.0,
+        panel_eff=1.0,
+        bat_max_energy=10_000_000.0,
+    )
+
+    charged_J = _charge_at_position(
+        0.0,
+        time_to_seconds("19:30"),
+        2.0 * 3600.0,
+        0.0,
+        day=1,
+        config=config,
+        params=params,
+        irradiance=ConstantIrradiance(1_000.0),
+    )
+
+    assert charged_J == pytest.approx(1_000.0 * 30.0 * 60.0)
 
 
 def test_route_slice_interpolation_uses_regular_distance_axis():
@@ -237,7 +350,7 @@ def test_open_ended_route_rejects_a_start_after_the_final_stage_boundary():
         route.route_slice_to_next_stage("amarillo-tx")
 
 
-def test_open_ended_scenario_reports_progress_and_checkpoint_hold():
+def test_open_ended_scenario_continues_without_hold_after_checkpoint_close():
     cfg = SimConfig(
         open_ended_route=True,
         route_selection_mode="stops",
@@ -246,6 +359,7 @@ def test_open_ended_scenario_reports_progress_and_checkpoint_hold():
         dt=1800.0,
         integration_dt=300.0,
         enable_optional_loops=False,
+        race_start_date="2026-07-25",
     )
 
     result = run_raceday_scenario(cfg, log_fn=lambda _message: None)
@@ -253,8 +367,9 @@ def test_open_ended_scenario_reports_progress_and_checkpoint_hold():
     assert result.traces["route_label"] == "Minneapolis, MN to Edwardsville, IL"
     assert result.final_distance_m > 235_000.0
     assert result.final_distance_m < result.traces["route_distance_m"][-1]
-    assert result.traces["intermediate_hold_s"] == pytest.approx(cfg.checkpoint_hold_s)
-    assert result.traces["intermediate_hold_events"][0]["name"] == "La Crosse, WI"
+    assert result.traces["intermediate_hold_s"] == 0.0
+    assert result.traces["intermediate_stop_s"] == 0.0
+    assert result.traces["intermediate_hold_events"] == []
     assert np.isfinite(result.traces["predicted_stop_latitude"])
     assert np.isfinite(result.traces["predicted_stop_longitude"])
 

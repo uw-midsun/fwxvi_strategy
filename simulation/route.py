@@ -7,7 +7,8 @@ Group: Strategy_XVI
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Literal
 import math
@@ -27,6 +28,105 @@ StopKind = Literal["start", "checkpoint", "stage_stop", "finish"]
 LoopKind = Literal["regular", "extended"]
 
 GPX_NS = {"gpx": "http://www.topografix.com/GPX/1/1"}
+
+MILES_PER_HOUR_TO_MPS = 0.44704
+ASC_2026_MIN_HIGHWAY_SPEED_MPS = 20.0 * MILES_PER_HOUR_TO_MPS
+ASC_2026_MAX_SPEED_MPS = 65.0 * MILES_PER_HOUR_TO_MPS
+ASC_2026_CHECKPOINT_HOLD_S = 30.0 * 60.0
+ASC_2026_STAGE_LOOP_HOLD_S = 30.0 * 60.0
+ASC_2026_LOOP_HOLD_S = 5.0 * 60.0
+ASC_2026_END_OF_DAY_GRACE_EARLY_S = 15.0 * 60.0
+ASC_2026_IMPOUND_START_S = 20.0 * 3600.0
+ASC_2026_IMPOUND_END_S = 7.0 * 3600.0
+
+
+@dataclass(frozen=True)
+class ControlTiming:
+    """Published ASC 2026 timing for one Stage/Check Point.
+
+    Datetimes are naive because every 2026 Tour time is published in US
+    Central Time. ``earliest_release_at`` applies to the next Base Leg;
+    checkpoint loops may begin after the checkpoint hold has been served.
+    """
+
+    open_at: datetime | None = None
+    earliest_release_at: datetime | None = None
+    close_at: datetime | None = None
+    loop_close_at: datetime | None = None
+    driving_resumption_at: datetime | None = None
+    next_stage_start_at: datetime | None = None
+    mandatory_hold_s: float = 0.0
+
+
+def _event_time(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+# Official Route Book, published July 1, 2026, including the Amarillo opening
+# time published in Route Bulletin #3. Route Book timing is the source of truth
+# when these values differ from generic defaults in the Regulations.
+ASC_2026_CONTROL_TIMINGS: dict[str, ControlTiming] = {
+    "minneapolis-mn": ControlTiming(
+        next_stage_start_at=_event_time("2026-07-25T09:00")
+    ),
+    "la-crosse-wi": ControlTiming(
+        open_at=_event_time("2026-07-25T11:45"),
+        earliest_release_at=_event_time("2026-07-25T14:30"),
+        close_at=_event_time("2026-07-25T15:00"),
+        loop_close_at=_event_time("2026-07-25T15:30"),
+        driving_resumption_at=_event_time("2026-07-25T14:45"),
+        mandatory_hold_s=ASC_2026_CHECKPOINT_HOLD_S,
+    ),
+    "normal-il": ControlTiming(
+        open_at=_event_time("2026-07-26T11:45"),
+        earliest_release_at=_event_time("2026-07-27T11:00"),
+        close_at=_event_time("2026-07-27T11:30"),
+        loop_close_at=_event_time("2026-07-27T12:00"),
+        driving_resumption_at=_event_time("2026-07-27T11:15"),
+        mandatory_hold_s=ASC_2026_CHECKPOINT_HOLD_S,
+    ),
+    "edwardsville-il": ControlTiming(
+        open_at=_event_time("2026-07-27T14:00"),
+        close_at=_event_time("2026-07-27T18:00"),
+        loop_close_at=_event_time("2026-07-27T18:00"),
+        next_stage_start_at=_event_time("2026-07-28T09:00"),
+        mandatory_hold_s=ASC_2026_STAGE_LOOP_HOLD_S,
+    ),
+    "rolla-mo": ControlTiming(
+        open_at=_event_time("2026-07-28T12:15"),
+        earliest_release_at=_event_time("2026-07-28T15:30"),
+        close_at=_event_time("2026-07-28T16:45"),
+        loop_close_at=_event_time("2026-07-28T17:00"),
+        driving_resumption_at=_event_time("2026-07-28T15:45"),
+        mandatory_hold_s=ASC_2026_CHECKPOINT_HOLD_S,
+    ),
+    "carthage-mo": ControlTiming(
+        open_at=_event_time("2026-07-29T10:15"),
+        close_at=_event_time("2026-07-29T18:00"),
+        loop_close_at=_event_time("2026-07-29T18:00"),
+        next_stage_start_at=_event_time("2026-07-30T09:00"),
+        mandatory_hold_s=ASC_2026_STAGE_LOOP_HOLD_S,
+    ),
+    "tulsa-ok": ControlTiming(
+        open_at=_event_time("2026-07-30T12:00"),
+        earliest_release_at=_event_time("2026-07-30T15:15"),
+        close_at=_event_time("2026-07-30T15:45"),
+        loop_close_at=_event_time("2026-07-30T16:15"),
+        driving_resumption_at=_event_time("2026-07-30T15:30"),
+        mandatory_hold_s=ASC_2026_CHECKPOINT_HOLD_S,
+    ),
+    "elk-city-ok": ControlTiming(
+        open_at=_event_time("2026-07-31T11:15"),
+        close_at=_event_time("2026-07-31T18:00"),
+        loop_close_at=_event_time("2026-07-31T18:00"),
+        next_stage_start_at=_event_time("2026-08-01T09:00"),
+        mandatory_hold_s=ASC_2026_STAGE_LOOP_HOLD_S,
+    ),
+    "amarillo-tx": ControlTiming(
+        open_at=_event_time("2026-08-01T12:00"),
+        close_at=_event_time("2026-08-01T16:00"),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -65,6 +165,7 @@ class RouteStop:
     lat: float
     lon: float
     route_distance_m: float | None = None
+    timing: ControlTiming | None = None
 
 
 @dataclass(frozen=True)
@@ -284,8 +385,14 @@ class AscRoute:
         end_longitude: float,
         *,
         max_snap_distance_m: float = 2_000.0,
+        allow_intermediate_stops: bool = False,
     ) -> RouteSlice:
-        """Build a forward base-route slice between two snapped GPS points."""
+        """Build a forward base-route slice between two snapped GPS points.
+
+        ``allow_intermediate_stops`` is reserved for non-strategy model checks.
+        Race planning must stop at mandatory controls so their holds can be
+        modelled explicitly.
+        """
         start = self.snap_to_base_route(
             start_latitude,
             start_longitude,
@@ -309,7 +416,7 @@ class AscRoute:
             < stop.route_distance_m
             < end.route_distance_m - 1.0
         ]
-        if intermediate_stops:
+        if intermediate_stops and not allow_intermediate_stops:
             names = ", ".join(stop.name for stop in intermediate_stops)
             raise ValueError(
                 "GPS route slice crosses an intermediate mandatory control "
@@ -494,7 +601,7 @@ def load_asc_2026_route(route_dir: str | Path = ASC_2026_DIR) -> AscRoute:
     stops = parse_stops(route_dir / STOPS_FILE)
     segments = parse_tracks(route_dir / BASE_ROUTE_FILE)
     segments = _associate_segments_with_stops(segments, stops)
-    stops = _attach_stop_distances(stops, segments)
+    stops = _attach_asc_2026_timings(_attach_stop_distances(stops, segments))
 
     loops = []
     loops.extend(
@@ -563,9 +670,16 @@ def _load_individual_asc_2026_route(route_dir: Path) -> AscRoute:
         )
 
     stops = list(stops_by_name.values())
-    stops = _attach_stop_distances(stops, segments)
+    stops = _attach_asc_2026_timings(_attach_stop_distances(stops, segments))
     loops = _load_individual_loops(route_dir, stops, segments)
     return AscRoute(base_segments=segments, stops=stops, loops=loops)
+
+
+def _attach_asc_2026_timings(stops: list[RouteStop]) -> list[RouteStop]:
+    """Attach the published schedule without coupling it to mutable GUI values."""
+    return [
+        replace(stop, timing=ASC_2026_CONTROL_TIMINGS.get(stop.id)) for stop in stops
+    ]
 
 
 def _load_individual_loops(

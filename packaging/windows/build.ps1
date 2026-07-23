@@ -108,6 +108,19 @@ if (Test-Path $PortableArchive) {
     Remove-Item -Force $PortableArchive
 }
 Compress-Archive -Path (Join-Path $ApplicationDirectory "*") -DestinationPath $PortableArchive -CompressionLevel Optimal
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$Archive = [System.IO.Compression.ZipFile]::OpenRead($PortableArchive)
+try {
+    $PortableExecutable = $Archive.Entries |
+        Where-Object { $_.FullName -eq "FWXVI Strategy.exe" } |
+        Select-Object -First 1
+    if (-not $PortableExecutable) {
+        throw "The portable ZIP does not contain FWXVI Strategy.exe at its root."
+    }
+}
+finally {
+    $Archive.Dispose()
+}
 
 if (-not $SkipInstaller) {
     $InnoCommand = Get-Command ISCC.exe -ErrorAction SilentlyContinue

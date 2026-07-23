@@ -25,7 +25,21 @@ should be added before distributing the application outside the team.
 
 The portable ZIP can be extracted anywhere and launched with
 `FWXVI Strategy.exe`. Credential storage still uses the current Windows user's
-Credential Manager.
+Credential Manager, and vehicle parameters use that user's persistent
+registry-backed application settings. Neither is stored in or shared with the
+ZIP.
+
+The three outputs shown by a complete local build are:
+
+- `FWXVI Strategy/` — the unpacked runnable application used for smoke testing;
+- `FWXVI-Strategy-Portable-<version>.zip` — the same complete application
+  packaged for sharing; and
+- `FWXVI-Strategy-Setup-<version>.exe` — the optional per-user installer.
+
+The portable ZIP is intended to be given to teammates or other approved
+testers. They must extract the whole archive before launching the EXE and keep
+all extracted files together. It targets 64-bit Windows and is not currently
+code-signed, so SmartScreen may show an **Unknown publisher** warning.
 
 ## Build on Windows
 

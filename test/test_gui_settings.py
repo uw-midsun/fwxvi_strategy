@@ -5,10 +5,28 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pytest
-from PyQt5.QtWidgets import QApplication, QLineEdit, QMessageBox
+from PyQt5.QtCore import QSettings
+from PyQt5.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QCheckBox,
+    QLineEdit,
+    QMessageBox,
+    QToolButton,
+)
 
 from simulation import gui
 from simulation.loop_strategy import LoopAction, LoopStrategyResult
+
+
+@pytest.fixture(autouse=True)
+def isolated_gui_settings(tmp_path, monkeypatch):
+    """Keep per-user QSettings deterministic and private to each GUI test."""
+    settings = QSettings(str(tmp_path / "fwxvi-test.ini"), QSettings.IniFormat)
+    settings.clear()
+    monkeypatch.setattr(gui, "_application_settings", lambda: settings)
+    yield settings
+    settings.clear()
 
 
 def test_solcast_key_field_is_masked_and_saves_to_credential_store(monkeypatch):
@@ -131,6 +149,149 @@ def test_gui_applies_gps_points_and_starting_soc():
     assert window.config.selected_start_latitude == 44.9760315
     assert window.config.selected_end_longitude == -91.265937
     assert window.config.initial_soc == 0.73
+
+    window.close()
+    app.processEvents()
+
+
+def test_gui_presents_and_converts_speed_limits_in_kmh():
+    app = QApplication.instance() or QApplication([])
+    window = gui.MainWindow()
+
+    assert float(window.vmin_edit.text()) == pytest.approx(window.config.vmin * 3.6)
+    assert float(window.vmax_edit.text()) == pytest.approx(
+        window.config.vmax * 3.6, abs=0.001
+    )
+
+    window.vmin_edit.setText("40")
+    window.vmax_edit.setText("100")
+    window._apply_config()
+
+    assert window.config.vmin == pytest.approx(40.0 / 3.6)
+    assert window.config.vmax == pytest.approx(100.0 / 3.6)
+
+    window.close()
+    app.processEvents()
+
+
+def test_parameter_fields_have_explicit_step_buttons_and_clear_option_cards():
+    app = QApplication.instance() or QApplication([])
+    window = gui.MainWindow()
+
+    assert window.vehicle_mass_spin.buttonSymbols() == QAbstractSpinBox.NoButtons
+    mass_control = window.vehicle_mass_spin.parentWidget()
+    decrement = mass_control.findChild(QToolButton, "stepDownButton")
+    increment = mass_control.findChild(QToolButton, "stepUpButton")
+    assert decrement is not None
+    assert increment is not None
+
+    starting_mass = window.vehicle_mass_spin.value()
+    increment.click()
+    assert window.vehicle_mass_spin.value() == pytest.approx(starting_mass + 1.0)
+    decrement.click()
+    assert window.vehicle_mass_spin.value() == pytest.approx(starting_mass)
+
+    option_checks = window.findChildren(QCheckBox, "optionCheck")
+    assert {check.text() for check in option_checks} >= {
+        "Include optional loops",
+        "Charge during eligible stops",
+        "Use live Solcast forecast",
+        "No endpoint — estimate maximum route progress",
+    }
+
+    window.close()
+    app.processEvents()
+
+
+def test_all_vehicle_parameters_persist_across_application_restarts():
+    app = QApplication.instance() or QApplication([])
+    window = gui.MainWindow()
+    edited_values = {
+        "vehicle_mass_spin": 412.0,
+        "battery_capacity_spin": 6.4,
+        "drag_coefficient_spin": 0.17,
+        "frontal_area_spin": 0.88,
+        "rolling_resistance_spin": 0.0042,
+        "drivetrain_efficiency_spin": 94.0,
+        "regenerative_efficiency_spin": 71.0,
+        "auxiliary_power_spin": 63.0,
+        "air_density_spin": 1.18,
+        "solar_array_area_spin": 5.8,
+        "panel_efficiency_spin": 25.0,
+    }
+    for attribute, value in edited_values.items():
+        getattr(window, attribute).setValue(value)
+    window.close()
+    app.processEvents()
+
+    restored = gui.MainWindow()
+    for attribute, value in edited_values.items():
+        assert getattr(restored, attribute).value() == pytest.approx(value)
+    assert set(gui._VEHICLE_SETTING_FIELDS) == {
+        "vehicle_mass_kg",
+        "battery_capacity_wh",
+        "drag_coefficient",
+        "frontal_area_m2",
+        "rolling_resistance_coefficient",
+        "drivetrain_efficiency",
+        "regenerative_efficiency",
+        "auxiliary_power_w",
+        "air_density_kg_m3",
+        "solar_array_area_m2",
+        "panel_efficiency",
+    }
+
+    restored.close()
+    app.processEvents()
+
+
+def test_constant_speed_check_switches_between_flat_and_gps_drives():
+    app = QApplication.instance() or QApplication([])
+    window = gui.MainWindow()
+
+    window.scenario_tabs.setCurrentIndex(window.constant_drive_tab_index)
+    assert window.constant_speed_value_label.text().endswith("km/h")
+    assert not window.constant_flat_fields_widget.isHidden()
+    assert window.constant_gps_fields_widget.isHidden()
+    assert window.constant_irradiance_source_combo.currentData() == "constant"
+    assert not window.constant_irradiance_fields_widget.isHidden()
+    assert window.constant_solcast_hint.isHidden()
+    solcast_index = window.constant_irradiance_source_combo.findData("solcast")
+    assert (
+        not window.constant_irradiance_source_combo.model()
+        .item(solcast_index)
+        .isEnabled()
+    )
+    assert not window.method_combo.isEnabled()
+    assert window.run_btn.text() == "Run speed check"
+
+    window.constant_speed_slider.setValue(82)
+    window.constant_irradiance_spin.setValue(650.0)
+    assert window.constant_speed_value_label.text() == "82 km/h"
+    flat_settings = window._constant_drive_settings()
+    assert flat_settings["constant_irradiance_w_m2"] == 650.0
+    assert flat_settings["irradiance_source"] == "constant"
+
+    window.constant_drive_mode_combo.setCurrentIndex(
+        window.constant_drive_mode_combo.findData("gps")
+    )
+    assert window.constant_flat_fields_widget.isHidden()
+    assert not window.constant_gps_fields_widget.isHidden()
+    assert (
+        window.constant_irradiance_source_combo.model().item(solcast_index).isEnabled()
+    )
+    window.constant_irradiance_source_combo.setCurrentIndex(solcast_index)
+    assert window.constant_irradiance_fields_widget.isHidden()
+    assert not window.constant_solcast_hint.isHidden()
+    assert window._constant_drive_settings()["irradiance_source"] == "solcast"
+    route_slice = window._current_route_slice()
+    assert route_slice is not None
+    assert route_slice.total_distance_m > 0.0
+
+    window.constant_drive_mode_combo.setCurrentIndex(
+        window.constant_drive_mode_combo.findData("flat")
+    )
+    assert window.constant_irradiance_source_combo.currentData() == "constant"
 
     window.close()
     app.processEvents()

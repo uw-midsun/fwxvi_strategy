@@ -87,8 +87,22 @@ frontal area, rolling resistance, drivetrain and regenerative efficiencies,
 auxiliary load, air density, array area, and panel efficiency. GUI values use
 team-friendly kg, kWh, watts, square metres, and percentages; they are converted
 to the simulator's SI units only after the complete settings snapshot passes
-validation. Stationary charging can also be enabled or disabled from the Run
-tab.
+validation. Every one of these vehicle and array parameters is saved to
+per-user persistent application storage as soon as it is edited and restored
+on the next launch. On Windows this uses the current user's registry-backed Qt
+settings, so installed and portable builds share the same values without
+putting settings into the distributable folder. Stationary solar charging
+during modeled mandatory holds and official control waits can also be enabled
+or disabled from the Run tab.
+
+All operator-facing speeds are shown in km/h. The **Speed check** scenario runs
+the same longitudinal physics model at one slider-controlled constant speed,
+then reports SOC loss in percentage points and Wh. It supports a zero-grade
+flat track of a specified distance or a start/end GPS section snapped to the
+official ASC route. Irradiance is always an explicit input: every check can use
+a constant GHI value in W/m², while GPS checks can instead use a frozen Solcast
+route forecast based on the date, time, API key, and sampling settings in the
+Solar tab.
 
 Run tests from the repository root:
 
@@ -156,14 +170,22 @@ From WSL, run the native Windows build through the included wrapper:
 This uses Windows Python rather than attempting to cross-compile under Linux.
 The runnable application and portable ZIP are written to the Windows user's
 `Downloads\FWXVI-Strategy` folder. A setup installer is also produced when
-Inno Setup 6 is installed on Windows.
+Inno Setup 6 is installed on Windows. The portable ZIP is a shareable,
+self-contained trial build: recipients extract the entire archive on a 64-bit
+Windows machine and launch `FWXVI Strategy.exe`; they do not need Python or
+administrator access. Per-user settings and Solcast credentials are not
+included in the ZIP.
 
 See [Windows installation and distribution](docs/windows-install.md) for the
 installer, portable build, SmartScreen, and release instructions.
 
-ASC 2026 exact checkpoint close times, earliest release times, stage schedules,
-and route-step details are Route Book data. Those values remain configurable
-until the official Route Book is available in the repository.
+ASC 2026 checkpoint opening, earliest-release, checkpoint/loop close,
+driving-resumption, Stage opening/close, and Stage start times are encoded from
+the Official Route Book, with the Amarillo opening correction from Route
+Bulletin #3. Official 30-minute checkpoint/Stage loop holds, 5-minute
+post-loop holds, the 7:00 am–8:00 pm non-impound charging window, and the
+9:00 am–6:00 pm nominal Tour day are enforced by the race-day planner. The
+Official Route Book and later Route Bulletins remain the source of truth.
 
 ## Model status
 

@@ -175,3 +175,47 @@ def test_loop_action_keeps_drive_energy_separate_from_hold_charging():
     assert len(result.actions) == 1
     assert result.actions[0].drive_final_soc_J == pytest.approx(1_000.0)
     assert result.actions[0].final_soc_J == pytest.approx(1_100.0)
+
+
+def test_loop_may_finish_at_close_then_serve_its_hold_after_close():
+    loop = _loop_with_elevations([0.0, 0.0])
+    params = _grade_only_params()
+
+    result = choose_loop_strategy(
+        loops=[loop],
+        remaining_time_s=20.0,
+        starting_soc_J=1_000.0,
+        min_soc_J=0.0,
+        average_speed_mps=10.0,
+        loop_hold_s=10.0,
+        clock_start_s=95.0,
+        latest_loop_start_s=1_000.0,
+        loop_close_s=105.0,
+        ghi_fn=lambda clock_s: np.zeros_like(clock_s),
+        params=params,
+    )
+
+    assert len(result.actions) == 1
+    assert result.elapsed_s == pytest.approx(20.0)
+
+
+def test_loop_that_would_finish_after_close_is_rejected():
+    loop = _loop_with_elevations([0.0, 0.0])
+    params = _grade_only_params()
+
+    result = choose_loop_strategy(
+        loops=[loop],
+        remaining_time_s=20.0,
+        starting_soc_J=1_000.0,
+        min_soc_J=0.0,
+        average_speed_mps=10.0,
+        loop_hold_s=10.0,
+        clock_start_s=96.0,
+        latest_loop_start_s=1_000.0,
+        loop_close_s=105.0,
+        ghi_fn=lambda clock_s: np.zeros_like(clock_s),
+        params=params,
+    )
+
+    assert result.actions == []
+    assert any("after close" in reason for reason in result.rejected_reasons)

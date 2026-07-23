@@ -373,6 +373,53 @@ class RouteIrradiance:
         return result.reshape(latitude.shape)
 
 
+class ConstantIrradiance:
+    """A spatially and temporally constant GHI field for controlled checks."""
+
+    def __init__(self, ghi_W_m2: float) -> None:
+        value = float(ghi_W_m2)
+        if not np.isfinite(value) or value < 0.0:
+            raise ValueError("Constant irradiance must be a finite non-negative value.")
+        self.ghi_W_m2 = value
+        self.metadata = MappingProxyType(
+            {
+                "source": "constant",
+                "ghi_W_m2": value,
+                "site_count": 0,
+            }
+        )
+
+    def ghi(
+        self,
+        distance_m: np.ndarray | float,
+        clock_s: np.ndarray | float,
+        day: np.ndarray | int = 1,
+    ) -> np.ndarray:
+        distance, clock, day_array = np.broadcast_arrays(
+            np.asarray(distance_m, dtype=float),
+            np.asarray(clock_s, dtype=float),
+            np.asarray(day, dtype=int),
+        )
+        del clock, day_array
+        return np.full_like(distance, self.ghi_W_m2, dtype=float)
+
+    def ghi_at_coordinates(
+        self,
+        latitude: np.ndarray | float,
+        longitude: np.ndarray | float,
+        clock_s: np.ndarray | float,
+        day: np.ndarray | int = 1,
+    ) -> np.ndarray:
+        latitude, longitude, clock, day_array = np.broadcast_arrays(
+            np.asarray(latitude, dtype=float),
+            np.asarray(longitude, dtype=float),
+            np.asarray(clock_s, dtype=float),
+            np.asarray(day, dtype=float),
+        )
+        del longitude, clock, day_array
+        return np.full_like(latitude, self.ghi_W_m2, dtype=float)
+
+
 class DisabledIrradiance:
     """Explicit no-solar input used only when live irradiance is disabled."""
 

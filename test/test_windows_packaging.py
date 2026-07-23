@@ -85,6 +85,8 @@ def test_frozen_smoke_requires_windows_credential_manager_on_windows():
     assert 'ZoneInfo("America/Chicago")' in launcher
     assert "default_cache_dir().resolve()" in launcher
     assert "requests.certs.where()" in launcher
+    assert "QSettings.NativeFormat" in launcher
+    assert "Per-user persistent application settings are unavailable" in launcher
 
 
 def test_source_manifest_keeps_blank_template_but_excludes_local_secrets():
@@ -100,6 +102,14 @@ def test_windows_builder_accepts_any_supported_python_three_launcher():
 
     assert '$BootstrapArgs = @("-3")' in build_script
     assert "sys.version_info >= (3, 11)" in build_script
+
+
+def test_portable_archive_is_checked_for_a_root_executable():
+    build_script = (WINDOWS_PACKAGING / "build.ps1").read_text(encoding="utf-8")
+
+    assert "[System.IO.Compression.ZipFile]::OpenRead" in build_script
+    assert '$_.FullName -eq "FWXVI Strategy.exe"' in build_script
+    assert "portable ZIP does not contain FWXVI Strategy.exe" in build_script
 
 
 def test_wsl_builder_delegates_to_windows_and_exports_a_runnable_app():

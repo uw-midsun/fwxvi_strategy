@@ -6,6 +6,7 @@ Group: Strategy_XVI
 """
 
 from __future__ import annotations
+from datetime import date, datetime, time
 import numpy as np
 from pathlib import Path
 from typing import Callable, Optional
@@ -13,11 +14,15 @@ from collections import defaultdict
 
 if __package__:
     from .config import SimConfig
-    from .irradiance import DisabledIrradiance
+    from .irradiance import ConstantIrradiance, DisabledIrradiance
     from .loop_strategy import choose_loop_strategy
     from .mock_data import load_mock_csv, load_mock_yaml
     from .route import (
-        driving_window_seconds,
+        ASC_2026_IMPOUND_END_S,
+        ASC_2026_IMPOUND_START_S,
+        ASC_2026_LOOP_HOLD_S,
+        ASC_2026_MAX_SPEED_MPS,
+        ASC_2026_MIN_HIGHWAY_SPEED_MPS,
         interval_grade_angles,
         load_asc_2026_route,
         time_to_seconds,
@@ -32,11 +37,15 @@ if __package__:
     from .solcast import prepare_route_irradiance
 else:  # pragma: no cover - supports running from simulation/
     from config import SimConfig
-    from irradiance import DisabledIrradiance
+    from irradiance import ConstantIrradiance, DisabledIrradiance
     from loop_strategy import choose_loop_strategy
     from mock_data import load_mock_csv, load_mock_yaml
     from route import (
-        driving_window_seconds,
+        ASC_2026_IMPOUND_END_S,
+        ASC_2026_IMPOUND_START_S,
+        ASC_2026_LOOP_HOLD_S,
+        ASC_2026_MAX_SPEED_MPS,
+        ASC_2026_MIN_HIGHWAY_SPEED_MPS,
         interval_grade_angles,
         load_asc_2026_route,
         time_to_seconds,
@@ -163,10 +172,12 @@ def run_raceday_scenario(
     log = log_fn or print
 
     config.validate()
+    _validate_asc_2026_operating_limits(config)
     log("Loading ASC 2026 race day scenario...")
     route_dir = _route_dir(config)
     route = load_asc_2026_route(route_dir)
     route_slice = _selected_route_slice(route, config)
+    _validate_official_start_floor(route, route_slice, config)
     log(f"Selected route: {route_slice.label}")
     log(f"Selected distance: {route_slice.total_distance_m / 1000:.2f} km")
     if config.open_ended_route:
@@ -185,16 +196,21 @@ def run_raceday_scenario(
     dist_m = route_slice.distance_m
     elevation_m = route_slice.elevation_m
 
-    driving_window_s = driving_window_seconds(
-        config.driving_start_time, config.driving_end_time
-    )
+    driving_end_clock_s = _effective_driving_end_clock_s(route, route_slice, config)
+    clock_start_s = time_to_seconds(config.driving_start_time)
+    driving_window_s = driving_end_clock_s - clock_start_s
+    if driving_window_s <= 0.0:
+        raise ValueError(
+            "The selected driving start is at or after the applicable official "
+            "Stage Close Time."
+        )
+    effective_end_time = seconds_to_clock(driving_end_clock_s)
     log(
         "Driving window: "
-        f"{config.driving_start_time}-{config.driving_end_time} "
+        f"{config.driving_start_time}-{effective_end_time} "
         f"({driving_window_s / 3600:.1f} h)"
     )
     irradiance = _prepare_raceday_irradiance(route_slice, config, days=1, log=log)
-    clock_start_s = time_to_seconds(config.driving_start_time)
 
     # Build position-based lookup functions from GPS data
     def theta_fn(start_distance_m, end_distance_m):
@@ -212,6 +228,7 @@ def run_raceday_scenario(
     open_ended_checkpoints = (
         _intermediate_checkpoints(route, route_slice) if config.open_ended_route else []
     )
+    checkpoint_delays_s: dict[str, float] = {}
 
     def ghi_fn(d, clock_s=None):
         distance = np.asarray(d, dtype=float)
@@ -220,10 +237,12 @@ def run_raceday_scenario(
         effective_clock_s = np.asarray(clock_s, dtype=float)
         if open_ended_checkpoints:
             hold_offset_s = np.zeros_like(distance)
-            for _, checkpoint_distance_m in open_ended_checkpoints:
+            for stop, checkpoint_distance_m in open_ended_checkpoints:
                 hold_offset_s += (
                     distance > checkpoint_distance_m + 1.0
-                ) * config.checkpoint_hold_s
+                ) * checkpoint_delays_s.get(
+                    stop.id, _mandatory_hold_seconds(stop, config)
+                )
             effective_clock_s = effective_clock_s + hold_offset_s
         return irradiance.ghi(distance, effective_clock_s, day=1)
 
@@ -250,6 +269,7 @@ def run_raceday_scenario(
             log=log,
             iter_log_fn=iter_log_fn,
             optimization_method=optimization_method,
+            checkpoint_delays_s=checkpoint_delays_s,
         )
     else:
         best_vs, best_obj = _find_route_completion_profile(
@@ -292,6 +312,9 @@ def run_raceday_scenario(
     )
     res.traces["intermediate_hold_events"] = hold_events
     res.traces["intermediate_hold_s"] = float(
+        sum(event["mandatory_hold_s"] for event in hold_events)
+    )
+    res.traces["intermediate_stop_s"] = float(
         sum(event["duration_s"] for event in hold_events)
     )
     if hold_events:
@@ -303,7 +326,9 @@ def run_raceday_scenario(
         log(
             f"Applied {len(hold_events)} mandatory checkpoint "
             f"{'hold' if len(hold_events) == 1 else 'holds'} "
-            f"({res.traces['intermediate_hold_s'] / 60:.0f} min, {charging_note})."
+            f"({res.traces['intermediate_hold_s'] / 60:.0f} min mandatory; "
+            f"{res.traces['intermediate_stop_s'] / 60:.0f} min total control time, "
+            f"{charging_note})."
         )
     planned_distance_m = min(res.final_distance_m, route_slice.total_distance_m)
     res.traces["predicted_stop_latitude"] = float(
@@ -340,9 +365,176 @@ def run_raceday_scenario(
             params,
             irradiance,
             log,
-            elapsed_offset_s=res.traces["intermediate_hold_s"],
+            elapsed_offset_s=res.traces["intermediate_stop_s"],
         )
 
+    return res
+
+
+def run_constant_speed_scenario(
+    config: SimConfig,
+    *,
+    speed_kmh: float,
+    drive_mode: str,
+    flat_distance_km: float | None = None,
+    start_latitude: float | None = None,
+    start_longitude: float | None = None,
+    end_latitude: float | None = None,
+    end_longitude: float | None = None,
+    irradiance_source: str = "constant",
+    constant_irradiance_w_m2: float = 800.0,
+    log_fn: Optional[Callable[[str], None]] = None,
+) -> SimResult:
+    """Run a constant-speed model check over a flat or GPS route.
+
+    A constant GHI value supports either drive type. A frozen Solcast route
+    forecast is available for GPS drives. Speeds enter through the
+    operator-facing km/h boundary and are converted to m/s only for the shared
+    physics engine.
+    """
+    log = log_fn or print
+    config.validate()
+
+    speed_kmh = float(speed_kmh)
+    if not np.isfinite(speed_kmh) or speed_kmh <= 0.0:
+        raise ValueError("Constant speed must be a finite positive value in km/h.")
+    speed_mps = speed_kmh / 3.6
+
+    route_slice = None
+    if drive_mode == "flat":
+        if flat_distance_km is None:
+            raise ValueError("Enter a flat-track distance.")
+        flat_distance_km = float(flat_distance_km)
+        if not np.isfinite(flat_distance_km) or flat_distance_km <= 0.0:
+            raise ValueError("Flat-track distance must be a finite positive value.")
+        distance_m = flat_distance_km * 1000.0
+        route_distance_m = np.asarray([0.0, distance_m], dtype=float)
+        route_elevation_m = np.zeros(2, dtype=float)
+        route_grade_deg = np.zeros(2, dtype=float)
+        route_label = f"Flat track · {flat_distance_km:g} km"
+
+        def theta_fn(start_distance_m, _end_distance_m):
+            return np.zeros_like(np.asarray(start_distance_m, dtype=float))
+
+        theta_fn.breakpoints_m = route_distance_m
+        log(f"Drive: flat track, {flat_distance_km:g} km")
+    elif drive_mode == "gps":
+        coordinates = (
+            start_latitude,
+            start_longitude,
+            end_latitude,
+            end_longitude,
+        )
+        if any(value is None for value in coordinates):
+            raise ValueError("Enter start and end GPS coordinates.")
+        route = load_asc_2026_route(_route_dir(config))
+        route_slice = route.route_slice_between_coordinates(
+            float(start_latitude),
+            float(start_longitude),
+            float(end_latitude),
+            float(end_longitude),
+            max_snap_distance_m=config.route_snap_max_distance_m,
+            allow_intermediate_stops=True,
+        )
+        distance_m = route_slice.total_distance_m
+        route_distance_m = route_slice.distance_m
+        route_elevation_m = route_slice.elevation_m
+        route_grade_deg = route_slice.grade_deg
+        route_label = route_slice.label
+
+        def theta_fn(start_distance_m, end_distance_m):
+            return interval_grade_angles(
+                start_distance_m,
+                end_distance_m,
+                route_distance_m,
+                route_elevation_m,
+            )
+
+        theta_fn.breakpoints_m = route_distance_m
+        log(f"Drive: GPS route, {distance_m / 1000.0:.2f} km")
+        log(
+            "GPS snap offsets: "
+            f"start {route_slice.start_snap_distance_m:.1f} m, "
+            f"end {route_slice.end_snap_distance_m:.1f} m"
+        )
+    else:
+        raise ValueError("Drive type must be flat or GPS.")
+
+    params = config.vehicle_params()
+    initial_soc_J = config.initial_soc * params.bat_max_energy
+    duration_s = distance_m / speed_mps
+    clock_start_s = time_to_seconds(config.driving_start_time)
+
+    if irradiance_source == "constant":
+        irradiance = ConstantIrradiance(constant_irradiance_w_m2)
+        log(f"Solar input: constant {irradiance.ghi_W_m2:.1f} W/m²")
+    elif irradiance_source == "solcast":
+        if route_slice is None:
+            raise ValueError("Solcast irradiance requires a GPS track section.")
+        irradiance = prepare_route_irradiance(
+            route_slice,
+            config,
+            days=1,
+            log_fn=log,
+        )
+        log("Solar input: frozen Solcast route forecast")
+    else:
+        raise ValueError("Irradiance source must be constant or Solcast.")
+
+    def ghi_fn(distance, clock_s=None):
+        distance = np.asarray(distance, dtype=float)
+        if clock_s is None:
+            clock_s = np.full_like(distance, clock_start_s)
+        return irradiance.ghi(distance, clock_s, day=1)
+
+    log("Constant-speed model check")
+    log(f"Speed: {speed_kmh:.1f} km/h")
+    log(f"Starting SOC: {config.initial_soc * 100.0:.1f}%")
+
+    res = simulate(
+        np.asarray([speed_mps], dtype=float),
+        duration_s,
+        0.0,
+        theta_fn,
+        ghi_fn,
+        params,
+        integration_dt=config.integration_dt,
+        clock_start_s=clock_start_s,
+        initial_soc_J=initial_soc_J,
+    )
+    res.traces["simulation_kind"] = "constant_speed"
+    res.traces["constant_speed_kmh"] = speed_kmh
+    res.traces["drive_mode"] = drive_mode
+    res.traces["route_distance_m"] = route_distance_m
+    res.traces["route_elevation_m"] = route_elevation_m
+    res.traces["route_grade_deg"] = route_grade_deg
+    res.traces["route_label"] = route_label
+    res.traces["irradiance"] = dict(irradiance.metadata)
+    if route_slice is not None:
+        res.traces["route_start_distance_m"] = route_slice.start_route_distance_m
+        res.traces["route_end_distance_m"] = route_slice.end_route_distance_m
+        plot_slice = route_slice.interpolated(spacing_m=250.0)
+        res.traces["route_plot_distance_m"] = plot_slice.distance_m
+        res.traces["route_plot_elevation_m"] = plot_slice.elevation_m
+        res.traces["route_plot_grade_deg"] = plot_slice.grade_deg
+    _attach_vehicle_metadata(res, params)
+
+    final_soc_pct = res.final_soc_J / params.bat_max_energy * 100.0
+    soc_loss_points = (initial_soc_J - res.final_soc_J) / params.bat_max_energy * 100.0
+    energy_use_wh = wh_from_joules(initial_soc_J - res.final_soc_J)
+    log(f"{'-' * 50}")
+    log("Constant-Speed Check Results")
+    log(f"{'-' * 50}")
+    log(f"Track:                 {route_label}")
+    log(f"Distance:              {res.final_distance_m / 1000.0:.2f} km")
+    log(f"Elapsed time:          {duration_s / 60.0:.1f} min")
+    log(f"Irradiance:            {float(np.mean(res.traces['ghi'])):.1f} W/m² average")
+    log(f"Final SOC:             {final_soc_pct:.2f}%")
+    log(f"SOC loss:              {soc_loss_points:.2f} percentage points")
+    log(f"Net battery use:       {energy_use_wh:.2f} Wh")
+    if res.final_soc_J < 0.0:
+        log("Battery depleted before the end of the requested drive.")
+    log(f"{'-' * 50}")
     return res
 
 
@@ -380,11 +572,9 @@ def _print_results(
     log(
         f"Net battery use:       {wh_from_joules(initial_soc_J - res.final_soc_J):.2f} Wh"
     )
-    log(
-        f"Average speed:         {np.mean(best_vs):.2f} m/s ({np.mean(best_vs) * 3.6:.2f} km/h)"
-    )
-    log(f"Min speed:             {np.min(best_vs):.2f} m/s")
-    log(f"Max speed:             {np.max(best_vs):.2f} m/s")
+    log(f"Average speed:         {np.mean(best_vs) * 3.6:.2f} km/h")
+    log(f"Min speed:             {np.min(best_vs) * 3.6:.2f} km/h")
+    log(f"Max speed:             {np.max(best_vs) * 3.6:.2f} km/h")
     log(f"Number of steps:       {len(best_vs)}")
     log(f"{'-' * 50}")
 
@@ -538,7 +728,7 @@ def _find_route_completion_profile(
         )
         log(
             f"  Candidate {horizon / 3600:.2f} h | "
-            f"avg_v={required_avg_mps:.2f} m/s | "
+            f"avg_v={required_avg_mps * 3.6:.2f} km/h | "
             f"final_SOC={final_soc_pct:.1f}% | min_SOC={min_soc_pct:.1f}%"
         )
 
@@ -917,6 +1107,97 @@ def _selected_route_slice(route, config: SimConfig):
     raise ValueError(f"Unsupported route selection mode: {config.route_selection_mode}")
 
 
+def _validate_asc_2026_operating_limits(config: SimConfig) -> None:
+    """Reject global bounds that directly contradict ASC Regs 12.21/12.22."""
+    if config.race_timezone != "America/Chicago":
+        raise ValueError(
+            "All ASC 2026 Route Book times use US Central Time; set the race "
+            "timezone to America/Chicago."
+        )
+    tolerance_mps = 1.0e-9
+    if config.vmax > ASC_2026_MAX_SPEED_MPS + tolerance_mps:
+        raise ValueError(
+            "ASC 2026 limits solar cars to 65 mph (104.6 km/h); reduce the "
+            "maximum strategy speed."
+        )
+    if config.vmin < ASC_2026_MIN_HIGHWAY_SPEED_MPS - tolerance_mps:
+        raise ValueError(
+            "ASC 2026 requires at least 20 mph (32.2 km/h) on roads posted "
+            "60 mph or higher. The current route model has no per-road speed "
+            "map, so its global minimum cannot be lower."
+        )
+
+
+def _event_seconds(value: datetime, config: SimConfig) -> float:
+    """Return a published Central-time event datetime on the run's clock axis."""
+    run_date = date.fromisoformat(config.race_start_date)
+    origin = datetime.combine(run_date, time.min)
+    return float((value - origin).total_seconds())
+
+
+def seconds_to_clock(seconds: float) -> str:
+    """Format a clock-axis value as a 24-hour local time."""
+    seconds = int(round(seconds)) % (24 * 3600)
+    hours, remainder = divmod(seconds, 3600)
+    minutes = remainder // 60
+    return f"{hours:02d}:{minutes:02d}"
+
+
+def _mandatory_hold_seconds(stop, config: SimConfig) -> float:
+    if stop.timing is not None and stop.timing.mandatory_hold_s > 0.0:
+        return float(stop.timing.mandatory_hold_s)
+    if stop.kind == "stage_stop":
+        return float(config.stage_hold_s)
+    return float(config.checkpoint_hold_s)
+
+
+def _validate_official_start_floor(route, route_slice, config: SimConfig) -> None:
+    """Prevent a new Base Leg plan from departing before its published floor."""
+    try:
+        start_stop = route.stop_by_id(route_slice.start_stop_id)
+    except KeyError:
+        return
+    timing = start_stop.timing
+    if timing is None:
+        return
+
+    floor = (
+        timing.earliest_release_at
+        if start_stop.kind == "checkpoint"
+        else timing.next_stage_start_at
+    )
+    if floor is None or floor.date().isoformat() != config.race_start_date:
+        return
+    if time_to_seconds(config.driving_start_time) < _event_seconds(floor, config):
+        label = (
+            "Earliest Release Time"
+            if start_stop.kind == "checkpoint"
+            else "Stage Start Time"
+        )
+        raise ValueError(
+            f"{start_stop.name} has a published {label} of "
+            f"{floor.strftime('%H:%M')} US Central on {floor.date().isoformat()}."
+        )
+
+
+def _effective_driving_end_clock_s(route, route_slice, config: SimConfig) -> float:
+    """Cap Stage completion at the published close while preserving live reruns."""
+    configured_end_s = float(time_to_seconds(config.driving_end_time))
+    try:
+        destination = route.stop_by_id(route_slice.end_stop_id)
+    except KeyError:
+        return configured_end_s
+    timing = destination.timing
+    if (
+        destination.kind not in {"stage_stop", "finish"}
+        or timing is None
+        or timing.close_at is None
+        or timing.close_at.date().isoformat() != config.race_start_date
+    ):
+        return configured_end_s
+    return min(configured_end_s, _event_seconds(timing.close_at, config))
+
+
 def _intermediate_checkpoints(route, route_slice):
     """Return checkpoint stops and their distances within a selected slice."""
     if route_slice.start_route_distance_m is None:
@@ -946,24 +1227,56 @@ def _find_open_ended_route_profile(
     log,
     iter_log_fn,
     optimization_method,
+    checkpoint_delays_s,
 ):
-    """Maximize legal Stage progress while reserving passed checkpoint holds."""
+    """Maximize legal Stage progress with stop-aware official control timing."""
     checkpoints = _intermediate_checkpoints(route, route_slice)
-    applied_hold_count = 0
+    applied_checkpoints = []
 
-    for _ in range(len(checkpoints) + 2):
-        moving_window_s = (
-            driving_window_s - applied_hold_count * config.checkpoint_hold_s
+    for _ in range(max(4, 4 * (len(checkpoints) + 1))):
+        applied_delay_s = sum(
+            checkpoint_delays_s.get(stop.id, 0.0) for stop, _ in applied_checkpoints
         )
-        if moving_window_s < config.dt:
-            raise RuntimeError(
-                "Mandatory checkpoint holds leave less than one driving timestep."
-            )
-        if applied_hold_count:
+        moving_window_s = driving_window_s - applied_delay_s
+        if moving_window_s < config.dt and applied_checkpoints:
+            prior_delay_s = 0.0
+            limiting_index = len(applied_checkpoints) - 1
+            for index, (stop, _) in enumerate(applied_checkpoints):
+                stop_delay_s = checkpoint_delays_s.get(stop.id, 0.0)
+                if driving_window_s - prior_delay_s - stop_delay_s < config.dt:
+                    limiting_index = index
+                    break
+                prior_delay_s += stop_delay_s
+            checkpoint, checkpoint_distance_m = checkpoints[limiting_index]
             log(
-                f"Reserving {applied_hold_count * config.checkpoint_hold_s / 60:.0f} "
-                f"min for {applied_hold_count} mandatory checkpoint "
-                f"{'hold' if applied_hold_count == 1 else 'holds'}."
+                f"Official release timing at {checkpoint.name} leaves no legal "
+                "same-day time to continue; planning arrival at the control."
+            )
+            best_vs, best_obj = _find_route_completion_profile(
+                config=config,
+                route_distance_m=checkpoint_distance_m,
+                driving_window_s=driving_window_s - prior_delay_s,
+                theta_fn=theta_fn,
+                ghi_fn=ghi_fn,
+                params=params,
+                log=log,
+                iter_log_fn=iter_log_fn,
+                optimization_method=optimization_method,
+            )
+            retained_delays_s = {
+                stop.id: checkpoint_delays_s.get(stop.id, 0.0)
+                for stop, _ in checkpoints[:limiting_index]
+            }
+            checkpoint_delays_s.clear()
+            checkpoint_delays_s.update(retained_delays_s)
+            return best_vs, best_obj, checkpoints[:limiting_index]
+        if moving_window_s < config.dt:
+            raise RuntimeError("Less than one driving timestep remains.")
+        if applied_checkpoints and applied_delay_s > 0.0:
+            log(
+                f"Reserving {applied_delay_s / 60:.0f} min of official control "
+                f"time at {len(applied_checkpoints)} passed "
+                f"{'checkpoint' if len(applied_checkpoints) == 1 else 'checkpoints'}."
             )
 
         best_vs, best_obj = _find_route_completion_profile(
@@ -992,10 +1305,30 @@ def _find_open_ended_route_profile(
             preview.final_distance_m > checkpoint_distance_m + 1.0
             for _, checkpoint_distance_m in checkpoints
         )
-        if cleared_count == applied_hold_count:
-            return best_vs, best_obj, checkpoints[:cleared_count]
-        if cleared_count > applied_hold_count:
-            applied_hold_count = cleared_count
+        cleared_checkpoints = checkpoints[:cleared_count]
+        control_events = _checkpoint_events_for_result(
+            preview, cleared_checkpoints, config
+        )
+        revised_delays_s = {stop.id: 0.0 for stop, _ in cleared_checkpoints}
+        revised_delays_s.update(
+            {event["stop_id"]: event["duration_s"] for event in control_events}
+        )
+        previous_ids = [stop.id for stop, _ in applied_checkpoints]
+        revised_ids = [stop.id for stop, _ in cleared_checkpoints]
+        delays_stable = previous_ids == revised_ids and all(
+            abs(
+                checkpoint_delays_s.get(stop_id, 0.0)
+                - revised_delays_s.get(stop_id, 0.0)
+            )
+            <= 1.0
+            for stop_id in set(previous_ids) | set(revised_ids)
+        )
+        checkpoint_delays_s.clear()
+        checkpoint_delays_s.update(revised_delays_s)
+        if delays_stable:
+            return best_vs, best_obj, cleared_checkpoints
+        if cleared_count >= len(applied_checkpoints):
+            applied_checkpoints = cleared_checkpoints
             continue
 
         # The reduced driving window reaches the next checkpoint but cannot
@@ -1006,7 +1339,11 @@ def _find_open_ended_route_profile(
             f"Range is checkpoint-limited; planning arrival at {checkpoint.name} "
             "without assuming time to depart after its mandatory hold."
         )
-        moving_window_s = driving_window_s - cleared_count * config.checkpoint_hold_s
+        prior_delay_s = sum(
+            revised_delays_s.get(stop.id, 0.0)
+            for stop, _ in checkpoints[:cleared_count]
+        )
+        moving_window_s = driving_window_s - prior_delay_s
         best_vs, best_obj = _find_route_completion_profile(
             config=config,
             route_distance_m=checkpoint_distance_m,
@@ -1032,15 +1369,79 @@ def _find_open_ended_route_profile(
         actually_cleared = [
             item for item in checkpoints if preview.final_distance_m > item[1] + 1.0
         ]
+        checkpoint_delays_s.clear()
+        checkpoint_delays_s.update(
+            {
+                stop.id: revised_delays_s.get(stop.id, 0.0)
+                for stop, _ in actually_cleared
+            }
+        )
         return best_vs, best_obj, actually_cleared
 
     raise RuntimeError("Open-ended checkpoint planning did not converge.")
 
 
+def _checkpoint_events_for_result(res, checkpoints, config):
+    """Build control-stop events from actual arrivals and published release rules."""
+    if not checkpoints:
+        return []
+    distance_m = np.asarray(res.traces.get("distance_m", []), dtype=float)
+    clock_s = np.asarray(res.traces.get("clock_s", []), dtype=float)
+    point_count = min(len(distance_m), len(clock_s))
+    if point_count < 2:
+        return []
+
+    elapsed_control_s = 0.0
+    events = []
+    for stop, checkpoint_distance_m in checkpoints:
+        moving_arrival_s = float(
+            np.interp(
+                checkpoint_distance_m,
+                distance_m[:point_count],
+                clock_s[:point_count],
+            )
+        )
+        arrival_s = moving_arrival_s + elapsed_control_s
+        timing = stop.timing
+        mandatory_hold_s = _mandatory_hold_seconds(stop, config)
+        official_arrival_s = arrival_s
+        if timing is not None and timing.open_at is not None:
+            official_arrival_s = max(
+                official_arrival_s, _event_seconds(timing.open_at, config)
+            )
+        if timing is not None and timing.close_at is not None:
+            close_s = _event_seconds(timing.close_at, config)
+            if arrival_s > close_s:
+                # Reg 12.14.C: after close the control is no longer a mandatory
+                # stop and the team should immediately continue on route.
+                continue
+
+        mandatory_release_s = official_arrival_s + mandatory_hold_s
+        release_s = mandatory_release_s
+        if timing is not None and timing.earliest_release_at is not None:
+            release_s = max(
+                release_s, _event_seconds(timing.earliest_release_at, config)
+            )
+        duration_s = max(0.0, release_s - arrival_s)
+        event = {
+            "stop_id": stop.id,
+            "name": stop.name,
+            "distance_m": float(checkpoint_distance_m),
+            "start_clock_s": float(arrival_s),
+            "official_arrival_clock_s": float(official_arrival_s),
+            "duration_s": float(duration_s),
+            "mandatory_hold_s": float(mandatory_hold_s),
+            "pre_open_wait_s": float(max(0.0, official_arrival_s - arrival_s)),
+            "release_wait_s": float(max(0.0, release_s - mandatory_release_s)),
+        }
+        events.append(event)
+        elapsed_control_s += duration_s
+    return events
+
+
 def _apply_checkpoint_holds(res, checkpoints, config, params, irradiance):
-    """Apply intermediate checkpoint charging and return plot-ready hold data."""
-    hold_s = config.checkpoint_hold_s
-    if not checkpoints or hold_s <= 0.0:
+    """Apply legal intermediate control stops and stationary solar charging."""
+    if not checkpoints:
         return res, []
     distance_m = np.asarray(res.traces.get("distance_m", []), dtype=float)
     clock_s = np.asarray(res.traces.get("clock_s", []), dtype=float)
@@ -1051,32 +1452,17 @@ def _apply_checkpoint_holds(res, checkpoints, config, params, irradiance):
         return res, []
 
     checkpoint_by_boundary = {}
-    events = []
-    for index, (stop, checkpoint_distance_m) in enumerate(checkpoints):
+    events = _checkpoint_events_for_result(res, checkpoints, config)
+    for event in events:
         boundary = int(
             np.searchsorted(
                 distance_m[:point_count],
-                checkpoint_distance_m,
+                event["distance_m"],
                 side="left",
             )
         )
         boundary = min(max(boundary, 1), point_count - 1)
-        moving_clock_s = float(
-            np.interp(
-                checkpoint_distance_m,
-                distance_m[:point_count],
-                clock_s[:point_count],
-            )
-        )
-        start_clock_s = moving_clock_s + index * hold_s
-        event = {
-            "name": stop.name,
-            "distance_m": float(checkpoint_distance_m),
-            "start_clock_s": start_clock_s,
-            "duration_s": float(hold_s),
-        }
         checkpoint_by_boundary.setdefault(boundary, []).append(event)
-        events.append(event)
 
     interval_count = min(point_count - 1, len(net_energy_J))
     adjusted_raw_J = raw_energy_J.copy()
@@ -1165,28 +1551,50 @@ def _run_loop_strategy(
         _elapsed_to_distance(res, route_slice.total_distance_m, config.dt)
         + elapsed_offset_s
     )
-    hold_s = (
-        config.stage_hold_s
-        if destination_stop.kind == "stage_stop"
-        else config.checkpoint_hold_s
+    hold_s = _mandatory_hold_seconds(destination_stop, config)
+    loop_hold_s = (
+        ASC_2026_LOOP_HOLD_S
+        if destination_stop.timing is not None
+        else config.loop_hold_s
     )
-    remaining_s = config.driving_window_s() - elapsed_to_base_s - hold_s
+    arrival_clock_s = time_to_seconds(config.driving_start_time) + elapsed_to_base_s
+    official_arrival_clock_s = arrival_clock_s
+    if (
+        destination_stop.timing is not None
+        and destination_stop.timing.open_at is not None
+    ):
+        official_arrival_clock_s = max(
+            official_arrival_clock_s,
+            _event_seconds(destination_stop.timing.open_at, config),
+        )
+    if (
+        destination_stop.kind == "checkpoint"
+        and destination_stop.timing is not None
+        and destination_stop.timing.close_at is not None
+        and arrival_clock_s > _event_seconds(destination_stop.timing.close_at, config)
+    ):
+        log("Optional loops skipped: the destination Checkpoint is closed.")
+        return
+
+    pre_open_wait_s = max(0.0, official_arrival_clock_s - arrival_clock_s)
     loop_close_s = _loop_close_seconds(destination_stop, config)
-    loop_start_clock_s = (
-        time_to_seconds(config.driving_start_time) + elapsed_to_base_s + hold_s
+    loop_start_clock_s = official_arrival_clock_s + hold_s
+    applicable_day_end_s = _effective_driving_end_clock_s(route, route_slice, config)
+    remaining_s = applicable_day_end_s - loop_start_clock_s
+    # Reg 12.16.A.1 prohibits starting a loop in the End of Day Grace Period.
+    # Loop Close is a separate finish deadline, not the start of that grace.
+    latest_loop_start_s = (
+        time_to_seconds(config.driving_end_time) - config.end_of_day_grace_early_s
     )
-    remaining_s = min(remaining_s, loop_close_s - loop_start_clock_s)
-    latest_loop_start_s = loop_close_s - config.end_of_day_grace_early_s
     if remaining_s <= 0.0:
         log("Optional loops skipped: no time remains after required hold.")
         return
 
     min_soc_J = config.min_soc * params.bat_max_energy
-    hold_start_clock_s = time_to_seconds(config.driving_start_time) + elapsed_to_base_s
     loop_start_soc_J = _charge_at_position(
         res.final_soc_J,
-        hold_start_clock_s,
-        hold_s,
+        arrival_clock_s,
+        pre_open_wait_s + hold_s,
         route_slice.total_distance_m,
         day=1,
         config=config,
@@ -1207,9 +1615,10 @@ def _run_loop_strategy(
         starting_soc_J=loop_start_soc_J,
         min_soc_J=min_soc_J,
         average_speed_mps=loop_speed_mps,
-        loop_hold_s=config.loop_hold_s,
+        loop_hold_s=loop_hold_s,
         clock_start_s=loop_start_clock_s,
         latest_loop_start_s=latest_loop_start_s,
+        loop_close_s=loop_close_s,
         ghi_fn=loop_ghi_fn,
         params=params,
         hold_charge_fn=lambda soc, clock, duration: _charge_at_position(
@@ -1224,6 +1633,7 @@ def _run_loop_strategy(
         ),
     )
     res.traces["loop_required_hold_s"] = float(hold_s)
+    res.traces["loop_pre_open_wait_s"] = float(pre_open_wait_s)
     res.traces["loop_start_clock_s"] = float(loop_start_clock_s)
     res.traces["loop_start_soc_J"] = float(loop_start_soc_J)
     res.traces["loop_destination_name"] = destination_stop.name
@@ -1233,6 +1643,8 @@ def _run_loop_strategy(
     log("Optional Loop Strategy")
     log(f"{'-' * 50}")
     log(f"Location:              {destination_stop.name}")
+    if pre_open_wait_s:
+        log(f"Wait for opening:      {pre_open_wait_s / 60:.1f} min")
     log(f"Required hold:         {hold_s / 60:.1f} min")
     log(f"Loop planning speed:   {loop_speed_mps * 3.6:.1f} km/h (base-route average)")
     log(f"Loop distance:         {strategy.official_distance_m / 1000:.2f} km")
@@ -1250,7 +1662,7 @@ def _run_loop_strategy(
         for idx, action in enumerate(strategy.actions, 1):
             log(
                 f"{idx}. {action.loop_name} ({action.loop_kind}, "
-                f"{action.speed_mps:.2f} m/s)"
+                f"{action.speed_mps * 3.6:.2f} km/h)"
             )
     else:
         log("No valid full loops selected.")
@@ -1286,7 +1698,16 @@ def _charge_at_position(
     steps = max(1, int(np.ceil(duration_s / max(config.integration_dt, 1e-9))))
     dt = duration_s / steps
     clock_s = clock_start_s + (np.arange(steps, dtype=float) + 0.5) * dt
-    ghi = irradiance.ghi(route_distance_m, clock_s, day=day)
+    local_clock_s = np.mod(clock_s, 24.0 * 3600.0)
+    charge_allowed = (local_clock_s >= ASC_2026_IMPOUND_END_S) & (
+        local_clock_s < ASC_2026_IMPOUND_START_S
+    )
+    if not np.any(charge_allowed):
+        return float(soc_J)
+    ghi = np.zeros_like(clock_s)
+    ghi[charge_allowed] = irradiance.ghi(
+        route_distance_m, clock_s[charge_allowed], day=day
+    )
     power_W = solar_power(ghi, params.solar_area, params.panel_eff)
     return float(np.clip(soc_J + np.sum(power_W * dt), 0.0, params.bat_max_energy))
 
@@ -1309,6 +1730,11 @@ def _loop_close_seconds(destination_stop, config: SimConfig) -> float:
     )
     if close_time:
         return float(time_to_seconds(close_time))
+    if (
+        destination_stop.timing is not None
+        and destination_stop.timing.loop_close_at is not None
+    ):
+        return _event_seconds(destination_stop.timing.loop_close_at, config)
     return float(time_to_seconds(config.driving_end_time))
 
 

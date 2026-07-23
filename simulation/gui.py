@@ -27,6 +27,8 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QToolButton,
     QDoubleSpinBox,
+    QAbstractSpinBox,
+    QSlider,
     QScrollArea,
     QFrame,
     QTextEdit,
@@ -34,7 +36,7 @@ from PyQt5.QtWidgets import (
     QSplitter,
     QMessageBox,
 )
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import QSettings, Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QFont, QColor, QIcon, QPainter, QPixmap
 
 import matplotlib
@@ -50,12 +52,20 @@ from matplotlib.ticker import FuncFormatter
 if __package__:
     from .config import SimConfig
     from .route import load_asc_2026_route, seconds_to_time
-    from .scenarios import run_raceday_scenario, run_test_scenario
+    from .scenarios import (
+        run_constant_speed_scenario,
+        run_raceday_scenario,
+        run_test_scenario,
+    )
     from .secrets import SecretStoreError, save_solcast_api_key
 else:  # pragma: no cover - supports running from simulation/
     from config import SimConfig
     from route import load_asc_2026_route, seconds_to_time
-    from scenarios import run_raceday_scenario, run_test_scenario
+    from scenarios import (
+        run_constant_speed_scenario,
+        run_raceday_scenario,
+        run_test_scenario,
+    )
     from secrets import SecretStoreError, save_solcast_api_key
 
 # Theme definitions
@@ -81,6 +91,62 @@ _LIGHT_PLOT = {
     "threshold": "#c94a4a",
     "iter_label": "color: #68788c; font-size: 11px;",
 }
+
+_VEHICLE_SETTING_FIELDS = (
+    "vehicle_mass_kg",
+    "battery_capacity_wh",
+    "drag_coefficient",
+    "frontal_area_m2",
+    "rolling_resistance_coefficient",
+    "drivetrain_efficiency",
+    "regenerative_efficiency",
+    "auxiliary_power_w",
+    "air_density_kg_m3",
+    "solar_array_area_m2",
+    "panel_efficiency",
+)
+_VEHICLE_SETTINGS_GROUP = "vehicle-parameters-v1"
+
+
+def _application_settings() -> QSettings:
+    """Return stable per-user storage shared by installed and portable builds."""
+    return QSettings(
+        QSettings.NativeFormat,
+        QSettings.UserScope,
+        "Midnight Sun Solar Car Team",
+        "FWXVI Strategy",
+    )
+
+
+def _load_vehicle_settings(config: SimConfig, settings: QSettings) -> SimConfig:
+    """Load one validated vehicle snapshot, ignoring incomplete/corrupt values."""
+    candidate = replace(config)
+    settings.beginGroup(_VEHICLE_SETTINGS_GROUP)
+    try:
+        for field_name in _VEHICLE_SETTING_FIELDS:
+            if settings.contains(field_name):
+                setattr(candidate, field_name, float(settings.value(field_name)))
+    except (TypeError, ValueError):
+        return config
+    finally:
+        settings.endGroup()
+    try:
+        candidate.validate()
+    except ValueError:
+        return config
+    return candidate
+
+
+def _save_vehicle_settings(config: SimConfig, settings: QSettings) -> bool:
+    """Persist every configurable vehicle/array physics parameter."""
+    settings.beginGroup(_VEHICLE_SETTINGS_GROUP)
+    try:
+        for field_name in _VEHICLE_SETTING_FIELDS:
+            settings.setValue(field_name, float(getattr(config, field_name)))
+    finally:
+        settings.endGroup()
+    settings.sync()
+    return settings.status() == QSettings.NoError
 
 
 def _redact_error_message(message: str, active_key: str | None = None) -> str:
@@ -194,6 +260,40 @@ QLineEdit, QDoubleSpinBox, QComboBox {
     color: #172234;
     selection-background-color: #bedff0;
 }
+QWidget#parameterControl {
+    background-color: transparent;
+}
+QDoubleSpinBox#parameterSpin {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+QToolButton#stepDownButton, QToolButton#stepUpButton {
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
+    margin: 0;
+    padding: 0;
+    color: #263346;
+    background-color: #f6f8fb;
+    border: 1px solid #c5d0dc;
+    font-family: "Segoe UI";
+    font-size: 14pt;
+    font-weight: 600;
+}
+QToolButton#stepDownButton {
+    border-left: none;
+    border-radius: 0;
+}
+QToolButton#stepUpButton {
+    border-left: none;
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+QToolButton#stepDownButton:hover, QToolButton#stepUpButton:hover {
+    background-color: #e8f3f8;
+    color: #147ca8;
+}
 QLineEdit:hover, QDoubleSpinBox:hover, QComboBox:hover {
     border-color: #99aabd;
 }
@@ -275,6 +375,10 @@ QTabBar::tab:selected {
     color: #147ca8;
     border-bottom-color: #147ca8;
 }
+QTabWidget#scenarioTabs QTabBar::tab {
+    padding-left: 10px;
+    padding-right: 10px;
+}
 QTextEdit {
     background-color: #fbfcfe;
     border: 1px solid #dbe3ec;
@@ -289,8 +393,66 @@ QCheckBox {
     background-color: transparent;
 }
 QCheckBox::indicator {
-    width: 16px;
-    height: 16px;
+    width: 19px;
+    height: 19px;
+}
+QCheckBox#optionCheck {
+    min-height: 26px;
+    padding: 8px 10px;
+    background-color: #f8fafc;
+    border: 1px solid #d4dde7;
+    border-radius: 7px;
+    font-weight: 600;
+}
+QCheckBox#optionCheck:hover {
+    background-color: #f1f6f9;
+    border-color: #9fb0c2;
+}
+QCheckBox#optionCheck:checked {
+    color: #0f678e;
+    background-color: #e8f5fb;
+    border: 2px solid #3f9ac2;
+    padding: 7px 9px;
+}
+QFrame#socReadout {
+    background-color: #101c2b;
+    border: 1px solid #31445a;
+    border-radius: 9px;
+}
+QLabel#readoutEyebrow {
+    color: #aebccb;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: 8pt;
+    font-weight: 600;
+}
+QLabel#readoutValue {
+    color: #f4b942;
+    font-family: "Bahnschrift SemiBold", "Segoe UI";
+    font-size: 22pt;
+    font-weight: 700;
+}
+QLabel#readoutDetail {
+    color: #d9e2ec;
+    font-size: 9pt;
+}
+QSlider::groove:horizontal {
+    height: 6px;
+    background-color: #dce4ec;
+    border-radius: 3px;
+}
+QSlider::sub-page:horizontal {
+    background-color: #f4b942;
+    border-radius: 3px;
+}
+QSlider::handle:horizontal {
+    width: 20px;
+    margin: -7px 0;
+    background-color: #ffffff;
+    border: 3px solid #147ca8;
+    border-radius: 10px;
+}
+QSlider::handle:horizontal:hover {
+    border-color: #0f678e;
 }
 QSplitter::handle {
     background-color: transparent;
@@ -424,6 +586,40 @@ QLineEdit, QDoubleSpinBox, QComboBox {
     color: #edf3fa;
     selection-background-color: #285a73;
 }
+QWidget#parameterControl {
+    background-color: transparent;
+}
+QDoubleSpinBox#parameterSpin {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+QToolButton#stepDownButton, QToolButton#stepUpButton {
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
+    margin: 0;
+    padding: 0;
+    color: #dce6f2;
+    background-color: #172536;
+    border: 1px solid #41556c;
+    font-family: "Segoe UI";
+    font-size: 14pt;
+    font-weight: 600;
+}
+QToolButton#stepDownButton {
+    border-left: none;
+    border-radius: 0;
+}
+QToolButton#stepUpButton {
+    border-left: none;
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+QToolButton#stepDownButton:hover, QToolButton#stepUpButton:hover {
+    background-color: #213b51;
+    color: #69c5ec;
+}
 QLineEdit:hover, QDoubleSpinBox:hover, QComboBox:hover {
     border-color: #597088;
 }
@@ -505,6 +701,10 @@ QTabBar::tab:selected {
     color: #54b9e8;
     border-bottom-color: #54b9e8;
 }
+QTabWidget#scenarioTabs QTabBar::tab {
+    padding-left: 10px;
+    padding-right: 10px;
+}
 QTextEdit {
     background-color: #0d1723;
     border: 1px solid #263648;
@@ -519,8 +719,66 @@ QCheckBox {
     background-color: transparent;
 }
 QCheckBox::indicator {
-    width: 16px;
-    height: 16px;
+    width: 19px;
+    height: 19px;
+}
+QCheckBox#optionCheck {
+    min-height: 26px;
+    padding: 8px 10px;
+    background-color: #0d1723;
+    border: 1px solid #31445a;
+    border-radius: 7px;
+    font-weight: 600;
+}
+QCheckBox#optionCheck:hover {
+    background-color: #172536;
+    border-color: #526b86;
+}
+QCheckBox#optionCheck:checked {
+    color: #8ed8f5;
+    background-color: #142d3c;
+    border: 2px solid #54b9e8;
+    padding: 7px 9px;
+}
+QFrame#socReadout {
+    background-color: #09111b;
+    border: 1px solid #34465a;
+    border-radius: 9px;
+}
+QLabel#readoutEyebrow {
+    color: #91a4b8;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: 8pt;
+    font-weight: 600;
+}
+QLabel#readoutValue {
+    color: #f4b942;
+    font-family: "Bahnschrift SemiBold", "Segoe UI";
+    font-size: 22pt;
+    font-weight: 700;
+}
+QLabel#readoutDetail {
+    color: #c7d3df;
+    font-size: 9pt;
+}
+QSlider::groove:horizontal {
+    height: 6px;
+    background-color: #2a3a4d;
+    border-radius: 3px;
+}
+QSlider::sub-page:horizontal {
+    background-color: #f4b942;
+    border-radius: 3px;
+}
+QSlider::handle:horizontal {
+    width: 20px;
+    margin: -7px 0;
+    background-color: #111c29;
+    border: 3px solid #54b9e8;
+    border-radius: 10px;
+}
+QSlider::handle:horizontal:hover {
+    border-color: #8ed8f5;
 }
 QSplitter::handle {
     background-color: transparent;
@@ -580,12 +838,20 @@ class SimulationWorker(QThread):
     finished_signal = pyqtSignal(object)
     error_signal = pyqtSignal(str)
 
-    def __init__(self, scenario, config, method, test_path=None):
+    def __init__(
+        self,
+        scenario,
+        config,
+        method,
+        test_path=None,
+        constant_drive=None,
+    ):
         super().__init__()
         self.scenario = scenario
         self.config = config
         self.method = method
         self.test_path = test_path
+        self.constant_drive = constant_drive
 
     def run(self):
         try:
@@ -597,12 +863,18 @@ class SimulationWorker(QThread):
                     log_fn=self.log_signal.emit,
                     iter_log_fn=self.iter_signal.emit,
                 )
-            else:
+            elif self.scenario == "raceday":
                 res = run_raceday_scenario(
                     self.config,
                     method=self.method,
                     log_fn=self.log_signal.emit,
                     iter_log_fn=self.iter_signal.emit,
+                )
+            else:
+                res = run_constant_speed_scenario(
+                    self.config,
+                    log_fn=self.log_signal.emit,
+                    **self.constant_drive,
                 )
             self.finished_signal.emit(res)
         except Exception as e:
@@ -613,12 +885,13 @@ class SimulationWorker(QThread):
 
 # Main window
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__()
         self.setWindowTitle("MSXVI Race Strategy")
         self.setMinimumSize(1120, 760)
 
-        self.config = SimConfig()
+        self._settings = settings if settings is not None else _application_settings()
+        self.config = _load_vehicle_settings(SimConfig(), self._settings)
         self.worker = None
         self.last_result = None
         self.route = None
@@ -626,6 +899,7 @@ class MainWindow(QMainWindow):
         self._load_route_metadata()
 
         self._build_ui()
+        self._connect_vehicle_parameter_persistence()
         self._apply_theme(dark=False)
 
     # UI construction
@@ -648,8 +922,8 @@ class MainWindow(QMainWindow):
 
         sidebar = QWidget()
         sidebar.setObjectName("sidebarPanel")
-        sidebar.setMinimumWidth(455)
-        sidebar.setMaximumWidth(580)
+        sidebar.setMinimumWidth(520)
+        sidebar.setMaximumWidth(680)
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.setSpacing(10)
@@ -685,7 +959,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([500, 900])
+        splitter.setSizes([560, 840])
         splitter.setCollapsible(0, False)
         splitter.setCollapsible(1, False)
 
@@ -797,11 +1071,41 @@ class MainWindow(QMainWindow):
         spin.setSingleStep(step)
         spin.setValue(value)
         spin.setKeyboardTracking(False)
+        spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        spin.setObjectName("parameterSpin")
         if suffix:
             spin.setSuffix(suffix)
         if tooltip:
             spin.setToolTip(tooltip)
         return spin
+
+    @staticmethod
+    def _parameter_control(spin: _NoWheelDoubleSpinBox) -> QWidget:
+        """Pair a numeric field with explicit, generous decrement/increment buttons."""
+        control = QWidget()
+        control.setObjectName("parameterControl")
+        layout = QHBoxLayout(control)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        decrement = QToolButton()
+        decrement.setObjectName("stepDownButton")
+        decrement.setText("−")
+        decrement.setToolTip(f"Decrease by {spin.singleStep():g}")
+        decrement.setAccessibleName("Decrease value")
+        decrement.clicked.connect(spin.stepDown)
+
+        increment = QToolButton()
+        increment.setObjectName("stepUpButton")
+        increment.setText("+")
+        increment.setToolTip(f"Increase by {spin.singleStep():g}")
+        increment.setAccessibleName("Increase value")
+        increment.clicked.connect(spin.stepUp)
+
+        layout.addWidget(spin, 1)
+        layout.addWidget(decrement)
+        layout.addWidget(increment)
+        return control
 
     def _build_run_settings_page(self) -> QWidget:
         page = QWidget()
@@ -837,14 +1141,16 @@ class MainWindow(QMainWindow):
 
         # Vmin / Vmax on one row
         v_row = QHBoxLayout()
-        self.vmin_edit = QLineEdit(str(self.config.vmin))
-        self.vmax_edit = QLineEdit(str(self.config.vmax))
+        self.vmin_edit = QLineEdit(f"{self.config.vmin * 3.6:g}")
+        self.vmax_edit = QLineEdit(f"{self.config.vmax * 3.6:g}")
+        self.vmin_edit.setToolTip("Minimum optimizer speed in kilometres per hour")
+        self.vmax_edit.setToolTip("Maximum optimizer speed in kilometres per hour")
         v_row.addWidget(QLabel("Min"))
         v_row.addWidget(self.vmin_edit)
         v_row.addSpacing(8)
         v_row.addWidget(QLabel("Max"))
         v_row.addWidget(self.vmax_edit)
-        form.addRow("Speed limits (m/s)", v_row)
+        form.addRow("Speed limits (km/h)", v_row)
 
         # Starting / reserve SOC on one row
         soc_row = QHBoxLayout()
@@ -863,6 +1169,7 @@ class MainWindow(QMainWindow):
         form.addRow("Iteration limit", opt_row)
 
         self.loop_check = QCheckBox("Include optional loops")
+        self.loop_check.setObjectName("optionCheck")
         self.loop_check.setChecked(self.config.enable_optional_loops)
         self.loop_check.setToolTip(
             "Allow the strategy to add optional race loops when energy permits"
@@ -870,11 +1177,12 @@ class MainWindow(QMainWindow):
         form.addRow(self.loop_check)
 
         self.stationary_charging_check = QCheckBox("Charge during eligible stops")
+        self.stationary_charging_check.setObjectName("optionCheck")
         self.stationary_charging_check.setChecked(
             self.config.enable_stationary_charging
         )
         self.stationary_charging_check.setToolTip(
-            "Apply solar charging during eligible holds and overnight stops"
+            "Apply solar charging during mandatory holds and official control waits"
         )
         form.addRow(self.stationary_charging_check)
 
@@ -900,7 +1208,7 @@ class MainWindow(QMainWindow):
             suffix=" kg",
             tooltip="Total race-ready vehicle mass, including driver",
         )
-        form.addRow("Race-ready mass", self.vehicle_mass_spin)
+        form.addRow("Race-ready mass", self._parameter_control(self.vehicle_mass_spin))
 
         self.battery_capacity_spin = self._parameter_spin(
             self.config.battery_capacity_wh / 1000.0,
@@ -911,7 +1219,9 @@ class MainWindow(QMainWindow):
             suffix=" kWh",
             tooltip="Usable aggregate pack energy; converted internally to joules",
         )
-        form.addRow("Usable battery", self.battery_capacity_spin)
+        form.addRow(
+            "Usable battery", self._parameter_control(self.battery_capacity_spin)
+        )
 
         self.drag_coefficient_spin = self._parameter_spin(
             self.config.drag_coefficient,
@@ -921,7 +1231,9 @@ class MainWindow(QMainWindow):
             step=0.01,
             tooltip="Dimensionless aerodynamic drag coefficient (Cd)",
         )
-        form.addRow("Drag coefficient", self.drag_coefficient_spin)
+        form.addRow(
+            "Drag coefficient", self._parameter_control(self.drag_coefficient_spin)
+        )
 
         self.frontal_area_spin = self._parameter_spin(
             self.config.frontal_area_m2,
@@ -932,7 +1244,7 @@ class MainWindow(QMainWindow):
             suffix=" m²",
             tooltip="Vehicle frontal area used by aerodynamic drag",
         )
-        form.addRow("Frontal area", self.frontal_area_spin)
+        form.addRow("Frontal area", self._parameter_control(self.frontal_area_spin))
 
         self.rolling_resistance_spin = self._parameter_spin(
             self.config.rolling_resistance_coefficient,
@@ -942,7 +1254,10 @@ class MainWindow(QMainWindow):
             step=0.0001,
             tooltip="Dimensionless tire rolling-resistance coefficient (Crr)",
         )
-        form.addRow("Rolling resistance", self.rolling_resistance_spin)
+        form.addRow(
+            "Rolling resistance",
+            self._parameter_control(self.rolling_resistance_spin),
+        )
 
         self.drivetrain_efficiency_spin = self._parameter_spin(
             self.config.drivetrain_efficiency * 100.0,
@@ -953,7 +1268,10 @@ class MainWindow(QMainWindow):
             suffix=" %",
             tooltip="Battery-to-wheel efficiency while driving",
         )
-        form.addRow("Drive efficiency", self.drivetrain_efficiency_spin)
+        form.addRow(
+            "Drive efficiency",
+            self._parameter_control(self.drivetrain_efficiency_spin),
+        )
 
         self.regenerative_efficiency_spin = self._parameter_spin(
             self.config.regenerative_efficiency * 100.0,
@@ -964,7 +1282,10 @@ class MainWindow(QMainWindow):
             suffix=" %",
             tooltip="Wheel-to-battery recovery efficiency on descents",
         )
-        form.addRow("Regen efficiency", self.regenerative_efficiency_spin)
+        form.addRow(
+            "Regen efficiency",
+            self._parameter_control(self.regenerative_efficiency_spin),
+        )
 
         self.auxiliary_power_spin = self._parameter_spin(
             self.config.auxiliary_power_w,
@@ -975,7 +1296,9 @@ class MainWindow(QMainWindow):
             suffix=" W",
             tooltip="Constant electrical load from telemetry, controls, and accessories",
         )
-        form.addRow("Auxiliary load", self.auxiliary_power_spin)
+        form.addRow(
+            "Auxiliary load", self._parameter_control(self.auxiliary_power_spin)
+        )
 
         self.air_density_spin = self._parameter_spin(
             self.config.air_density_kg_m3,
@@ -986,7 +1309,7 @@ class MainWindow(QMainWindow):
             suffix=" kg/m³",
             tooltip="Air density used by aerodynamic drag; an advanced environment input",
         )
-        form.addRow("Air density", self.air_density_spin)
+        form.addRow("Air density", self._parameter_control(self.air_density_spin))
 
         return page
 
@@ -1010,7 +1333,9 @@ class MainWindow(QMainWindow):
             suffix=" m²",
             tooltip="Active solar-cell area receiving the configured irradiance",
         )
-        form.addRow("Active array area", self.solar_array_area_spin)
+        form.addRow(
+            "Active array area", self._parameter_control(self.solar_array_area_spin)
+        )
 
         self.panel_efficiency_spin = self._parameter_spin(
             self.config.panel_efficiency * 100.0,
@@ -1021,9 +1346,12 @@ class MainWindow(QMainWindow):
             suffix=" %",
             tooltip="Array conversion efficiency from GHI to electrical power",
         )
-        form.addRow("Panel efficiency", self.panel_efficiency_spin)
+        form.addRow(
+            "Panel efficiency", self._parameter_control(self.panel_efficiency_spin)
+        )
 
         self.solcast_check = QCheckBox("Use live Solcast forecast")
+        self.solcast_check.setObjectName("optionCheck")
         self.solcast_check.setChecked(self.config.use_solcast)
         self.solcast_check.setToolTip(
             "Fetch one frozen live forecast snapshot before optimization"
@@ -1109,7 +1437,7 @@ class MainWindow(QMainWindow):
         test_layout.addWidget(QLabel("Scenario file"))
         test_layout.addWidget(self.test_file_combo)
         test_layout.addStretch()
-        self.scenario_tabs.addTab(test_tab, "Test scenario")
+        self.scenario_tabs.addTab(test_tab, "Test file")
 
         race_tab = QWidget()
         race_layout = QVBoxLayout(race_tab)
@@ -1135,6 +1463,7 @@ class MainWindow(QMainWindow):
         self.no_endpoint_check = QCheckBox(
             "No endpoint — estimate maximum route progress"
         )
+        self.no_endpoint_check.setObjectName("optionCheck")
         self.no_endpoint_check.setChecked(self.config.open_ended_route)
         self.no_endpoint_check.setToolTip(
             "Plan forward from the selected start without choosing a destination. "
@@ -1202,11 +1531,16 @@ class MainWindow(QMainWindow):
         race_layout.addWidget(self.stop_fields_widget)
         race_layout.addWidget(self.coordinate_fields_widget)
         race_layout.addStretch()
-        self.scenario_tabs.addTab(race_tab, "ASC 2026 route")
+        self.scenario_tabs.addTab(race_tab, "ASC route")
 
+        self.constant_drive_tab_index = self.scenario_tabs.addTab(
+            self._build_constant_drive_tab(), "Speed check"
+        )
         layout.addWidget(self.scenario_tabs)
 
-        method_row = QHBoxLayout()
+        self.method_row_widget = QWidget()
+        method_row = QHBoxLayout(self.method_row_widget)
+        method_row.setContentsMargins(0, 0, 0, 0)
         method_row.setSpacing(10)
         method_row.addWidget(QLabel("Optimizer"))
         self.method_combo = QComboBox()
@@ -1224,17 +1558,197 @@ class MainWindow(QMainWindow):
             "to small benchmark problems."
         )
         self.method_combo.setToolTip(self._optimizer_tooltip)
-        self.scenario_tabs.currentChanged.connect(self._update_method_availability)
+        self.scenario_tabs.currentChanged.connect(self._on_scenario_changed)
         self._update_method_availability()
         self._update_route_field_visibility()
         method_row.addWidget(self.method_combo)
-        layout.addLayout(method_row)
+        layout.addWidget(self.method_row_widget)
 
         return page
+
+    def _build_constant_drive_tab(self) -> QWidget:
+        """Build the instrument-like constant-speed model validation workflow."""
+        tab = QWidget()
+        tab.setObjectName("constantDriveTab")
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(14, 12, 14, 14)
+        layout.setSpacing(7)
+        layout.addWidget(
+            self._page_hint(
+                "Hold one speed over a flat distance or an ASC GPS section and "
+                "measure the resulting SOC change with a controlled constant "
+                "irradiance or a Solcast route forecast."
+            )
+        )
+
+        layout.addWidget(QLabel("Drive type"))
+        self.constant_drive_mode_combo = QComboBox()
+        self.constant_drive_mode_combo.addItem("Flat track · enter distance", "flat")
+        self.constant_drive_mode_combo.addItem("ASC track · enter GPS points", "gps")
+        layout.addWidget(self.constant_drive_mode_combo)
+
+        layout.addWidget(QLabel("Irradiance source"))
+        self.constant_irradiance_source_combo = QComboBox()
+        self.constant_irradiance_source_combo.addItem(
+            "Constant irradiance · enter GHI", "constant"
+        )
+        self.constant_irradiance_source_combo.addItem(
+            "Solcast forecast · GPS track", "solcast"
+        )
+        solcast_item = self.constant_irradiance_source_combo.model().item(
+            self.constant_irradiance_source_combo.findData("solcast")
+        )
+        if solcast_item is not None:
+            solcast_item.setToolTip(
+                "Available for GPS track sections with a configured Solcast API key"
+            )
+        layout.addWidget(self.constant_irradiance_source_combo)
+
+        self.constant_irradiance_fields_widget = QWidget()
+        irradiance_form = QFormLayout(self.constant_irradiance_fields_widget)
+        irradiance_form.setContentsMargins(0, 2, 0, 0)
+        irradiance_form.setHorizontalSpacing(12)
+        self.constant_irradiance_spin = self._parameter_spin(
+            800.0,
+            minimum=0.0,
+            maximum=1_500.0,
+            decimals=0,
+            step=50.0,
+            suffix=" W/m²",
+            tooltip="Global horizontal irradiance applied for the complete drive",
+        )
+        irradiance_form.addRow(
+            "Constant GHI",
+            self._parameter_control(self.constant_irradiance_spin),
+        )
+        layout.addWidget(self.constant_irradiance_fields_widget)
+
+        self.constant_solcast_hint = self._page_hint(
+            "Uses the API key, race date, start time, timezone, and sampling "
+            "settings from the Solar tab."
+        )
+        layout.addWidget(self.constant_solcast_hint)
+
+        speed_header = QHBoxLayout()
+        speed_header.addWidget(QLabel("Constant speed"))
+        speed_header.addStretch()
+        self.constant_speed_value_label = QLabel()
+        self.constant_speed_value_label.setObjectName("brandMark")
+        speed_header.addWidget(self.constant_speed_value_label)
+        layout.addLayout(speed_header)
+
+        self.constant_speed_slider = QSlider(Qt.Horizontal)
+        self.constant_speed_slider.setRange(20, 130)
+        default_speed_kmh = int(
+            round((self.config.vmin + self.config.vmax) * 0.5 * 3.6)
+        )
+        self.constant_speed_slider.setValue(default_speed_kmh)
+        self.constant_speed_slider.setTickInterval(10)
+        self.constant_speed_slider.setTickPosition(QSlider.TicksBelow)
+        self.constant_speed_slider.setToolTip(
+            "Constant road speed for the complete model-check drive"
+        )
+        self.constant_speed_slider.setAccessibleName("Constant speed in km/h")
+        layout.addWidget(self.constant_speed_slider)
+
+        slider_bounds = QHBoxLayout()
+        low_speed = QLabel("20 km/h")
+        high_speed = QLabel("130 km/h")
+        low_speed.setObjectName("pageHint")
+        high_speed.setObjectName("pageHint")
+        slider_bounds.addWidget(low_speed)
+        slider_bounds.addStretch()
+        slider_bounds.addWidget(high_speed)
+        layout.addLayout(slider_bounds)
+
+        self.constant_flat_fields_widget = QWidget()
+        flat_form = QFormLayout(self.constant_flat_fields_widget)
+        flat_form.setContentsMargins(0, 2, 0, 0)
+        flat_form.setHorizontalSpacing(12)
+        self.constant_distance_spin = self._parameter_spin(
+            10.0,
+            minimum=0.1,
+            maximum=2_000.0,
+            decimals=1,
+            step=1.0,
+            suffix=" km",
+            tooltip="Length of the zero-grade model-check track",
+        )
+        flat_form.addRow(
+            "Track distance", self._parameter_control(self.constant_distance_spin)
+        )
+        layout.addWidget(self.constant_flat_fields_widget)
+
+        self.constant_gps_fields_widget = QWidget()
+        gps_form = QFormLayout(self.constant_gps_fields_widget)
+        gps_form.setContentsMargins(0, 2, 0, 0)
+        gps_form.setHorizontalSpacing(12)
+        self.constant_start_latitude_edit = QLineEdit(
+            str(self.config.selected_start_latitude)
+        )
+        self.constant_start_longitude_edit = QLineEdit(
+            str(self.config.selected_start_longitude)
+        )
+        self.constant_end_latitude_edit = QLineEdit(
+            str(self.config.selected_end_latitude)
+        )
+        self.constant_end_longitude_edit = QLineEdit(
+            str(self.config.selected_end_longitude)
+        )
+        gps_form.addRow("Start latitude", self.constant_start_latitude_edit)
+        gps_form.addRow("Start longitude", self.constant_start_longitude_edit)
+        gps_form.addRow("End latitude", self.constant_end_latitude_edit)
+        gps_form.addRow("End longitude", self.constant_end_longitude_edit)
+        self.constant_gps_fields_widget.setToolTip(
+            "Points snap to the nearest official ASC base-route track. "
+            "The end point must be farther along the route."
+        )
+        layout.addWidget(self.constant_gps_fields_widget)
+
+        readout = QFrame()
+        readout.setObjectName("socReadout")
+        readout_layout = QVBoxLayout(readout)
+        readout_layout.setContentsMargins(12, 8, 12, 9)
+        readout_layout.setSpacing(1)
+        readout_eyebrow = QLabel("MODEL-CHECK RESULT")
+        readout_eyebrow.setObjectName("readoutEyebrow")
+        self.constant_soc_loss_label = QLabel("Awaiting run")
+        self.constant_soc_loss_label.setObjectName("readoutValue")
+        self.constant_soc_detail_label = QLabel("Run the drive to measure SOC loss.")
+        self.constant_soc_detail_label.setObjectName("readoutDetail")
+        self.constant_soc_detail_label.setWordWrap(True)
+        readout_layout.addWidget(readout_eyebrow)
+        readout_layout.addWidget(self.constant_soc_loss_label)
+        readout_layout.addWidget(self.constant_soc_detail_label)
+        layout.insertWidget(1, readout)
+        layout.addStretch()
+
+        self.constant_speed_slider.valueChanged.connect(self._on_constant_speed_changed)
+        self.constant_irradiance_source_combo.currentIndexChanged.connect(
+            self._on_constant_irradiance_source_changed
+        )
+        self.constant_irradiance_spin.valueChanged.connect(
+            self._on_constant_irradiance_changed
+        )
+        self.constant_drive_mode_combo.currentIndexChanged.connect(
+            self._on_constant_drive_changed
+        )
+        for edit in (
+            self.constant_start_latitude_edit,
+            self.constant_start_longitude_edit,
+            self.constant_end_latitude_edit,
+            self.constant_end_longitude_edit,
+        ):
+            edit.editingFinished.connect(self._on_constant_drive_changed)
+        self._on_constant_speed_changed(self.constant_speed_slider.value())
+        self._on_constant_drive_changed()
+        self._on_constant_irradiance_source_changed()
+        return tab
 
     # Run button
     def _build_run_group(self) -> QGroupBox:
         grp = QGroupBox("Calculate strategy")
+        self.run_group = grp
         layout = QVBoxLayout(grp)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(7)
@@ -1409,8 +1923,8 @@ class MainWindow(QMainWindow):
         candidate.driving_start_time = self.start_time_combo.currentData()
         candidate.driving_end_time = self.end_time_combo.currentData()
         candidate.sync_horizon_to_driving_window()
-        candidate.vmin = float(self.vmin_edit.text())
-        candidate.vmax = float(self.vmax_edit.text())
+        candidate.vmin = float(self.vmin_edit.text()) / 3.6
+        candidate.vmax = float(self.vmax_edit.text()) / 3.6
         candidate.max_iter = int(self.max_iter_edit.text())
         candidate.initial_soc = float(self.initial_soc_edit.text())
         candidate.min_soc = float(self.min_soc_edit.text())
@@ -1462,11 +1976,49 @@ class MainWindow(QMainWindow):
             candidate.selected_end_longitude = float(self.end_longitude_edit.text())
         candidate.validate()
         self.config = candidate
+        _save_vehicle_settings(self.config, self._settings)
 
         if entered_key:
             # setText clears QLineEdit's undo history; clear() leaves secrets
             # recoverable through Undo on some Qt versions.
             self.solcast_key_edit.setText("")
+
+    def _connect_vehicle_parameter_persistence(self):
+        """Save edited car inputs immediately, even if no simulation is run."""
+        for spin in (
+            self.vehicle_mass_spin,
+            self.battery_capacity_spin,
+            self.drag_coefficient_spin,
+            self.frontal_area_spin,
+            self.rolling_resistance_spin,
+            self.drivetrain_efficiency_spin,
+            self.regenerative_efficiency_spin,
+            self.auxiliary_power_spin,
+            self.air_density_spin,
+            self.solar_array_area_spin,
+            self.panel_efficiency_spin,
+        ):
+            spin.valueChanged.connect(self._persist_vehicle_controls)
+
+    def _persist_vehicle_controls(self, _value=None):
+        candidate = replace(self.config)
+        candidate.vehicle_mass_kg = self.vehicle_mass_spin.value()
+        candidate.battery_capacity_wh = self.battery_capacity_spin.value() * 1000.0
+        candidate.drag_coefficient = self.drag_coefficient_spin.value()
+        candidate.frontal_area_m2 = self.frontal_area_spin.value()
+        candidate.rolling_resistance_coefficient = self.rolling_resistance_spin.value()
+        candidate.drivetrain_efficiency = (
+            self.drivetrain_efficiency_spin.value() / 100.0
+        )
+        candidate.regenerative_efficiency = (
+            self.regenerative_efficiency_spin.value() / 100.0
+        )
+        candidate.auxiliary_power_w = self.auxiliary_power_spin.value()
+        candidate.air_density_kg_m3 = self.air_density_spin.value()
+        candidate.solar_array_area_m2 = self.solar_array_area_spin.value()
+        candidate.panel_efficiency = self.panel_efficiency_spin.value() / 100.0
+        candidate.validate()
+        _save_vehicle_settings(candidate, self._settings)
 
     def _save_api_key(self):
         """Persist a replacement key without ever placing it in GUI logs."""
@@ -1565,6 +2117,17 @@ class MainWindow(QMainWindow):
 
     def _draw_strategy_empty_state(self):
         colors = _DARK_PLOT if self._dark_mode else _LIGHT_PLOT
+        constant_drive = self._is_constant_drive_selected()
+        title = (
+            "Ready for a speed check"
+            if constant_drive
+            else "No strategy calculated yet"
+        )
+        subtitle = (
+            "Choose a track and speed, then run the model check."
+            if constant_drive
+            else "Choose a scenario, confirm the limits, then run the optimizer."
+        )
         self.figure.clear()
         self.figure.patch.set_facecolor(colors["fig_bg"])
         ax = self.figure.add_subplot(1, 1, 1)
@@ -1573,7 +2136,7 @@ class MainWindow(QMainWindow):
         ax.text(
             0.5,
             0.57,
-            "No strategy calculated yet",
+            title,
             ha="center",
             va="center",
             color=colors["text"],
@@ -1584,7 +2147,7 @@ class MainWindow(QMainWindow):
         ax.text(
             0.5,
             0.49,
-            "Choose a scenario, confirm the limits, then run the optimizer.",
+            subtitle,
             ha="center",
             va="center",
             color=colors["muted"],
@@ -1613,10 +2176,19 @@ class MainWindow(QMainWindow):
 
     def _set_running(self, running: bool):
         self.run_btn.setEnabled(not running)
-        self.run_btn.setText("Calculating…" if running else "Run optimization")
+        idle_label = (
+            "Run speed check"
+            if self._is_constant_drive_selected()
+            else "Run optimization"
+        )
+        self.run_btn.setText("Calculating…" if running else idle_label)
         self.stop_btn.setEnabled(running)
         self.run_status_label.setText(
-            "Optimization in progress · You can stop this run"
+            (
+                "Model check in progress · You can stop this run"
+                if self._is_constant_drive_selected()
+                else "Optimization in progress · You can stop this run"
+            )
             if running
             else "Ready · Ctrl+Enter to run"
         )
@@ -1643,6 +2215,10 @@ class MainWindow(QMainWindow):
             self.log_tabs.setCurrentIndex(1)
 
     def _redraw_plots(self, res):
+        if res.traces.get("simulation_kind") == "constant_speed":
+            self._redraw_constant_speed_plots(res)
+            return
+
         colors = _DARK_PLOT if self._dark_mode else _LIGHT_PLOT
         timeline = self._driver_timeline(res)
         self.last_driver_timeline = timeline
@@ -1724,6 +2300,91 @@ class MainWindow(QMainWindow):
         for spine in ax2.spines.values():
             spine.set_edgecolor(colors["grid"])
 
+        self.figure.tight_layout(pad=1.2)
+        self.canvas.draw()
+
+    def _redraw_constant_speed_plots(self, res):
+        """Draw a distance-first validation view for a constant-speed drive."""
+        colors = _DARK_PLOT if self._dark_mode else _LIGHT_PLOT
+        traces = res.traces
+        distance_km = np.asarray(traces["distance_m"], dtype=float).reshape(-1) / 1000.0
+        speed_kmh = np.asarray(traces["v"], dtype=float).reshape(-1) * 3.6
+        battery_capacity_J = float(traces["battery_capacity_J"])
+        battery_raw_J = np.asarray(
+            traces.get("Ebat_raw_J", traces["Ebat_J"]), dtype=float
+        ).reshape(-1)
+        point_count = min(len(distance_km), len(battery_raw_J))
+        distance_km = distance_km[:point_count]
+        battery_soc_pct = (
+            battery_raw_J[:point_count] / max(battery_capacity_J, 1.0e-9) * 100.0
+        )
+
+        self.figure.clear()
+        self.figure.patch.set_facecolor(colors["fig_bg"])
+        ax1 = self.figure.add_subplot(2, 1, 1)
+        ax1.set_facecolor(colors["ax_bg"])
+        if len(speed_kmh):
+            speed_for_points = np.append(speed_kmh, speed_kmh[-1])[: len(distance_km)]
+            ax1.step(
+                distance_km,
+                speed_for_points,
+                where="post",
+                linewidth=2.2,
+                color=colors["speed_line"],
+            )
+        speed_value_kmh = float(traces["constant_speed_kmh"])
+        irradiance_metadata = traces.get("irradiance", {})
+        if irradiance_metadata.get("source") == "constant":
+            irradiance_label = (
+                f"{float(irradiance_metadata.get('ghi_W_m2', 0.0)):.0f} W/m²"
+            )
+        else:
+            irradiance_label = "Solcast"
+        ax1.set_title(
+            "Constant-speed model check · "
+            f"{speed_value_kmh:.0f} km/h · {irradiance_label}",
+            color=colors["text"],
+        )
+        ax1.set_ylabel("Speed (km/h)", color=colors["text"])
+        ax1.set_ylim(0.0, max(10.0, np.ceil(speed_value_kmh / 10.0) * 10.0 + 5.0))
+        ax1.tick_params(colors=colors["text"], labelbottom=False)
+        ax1.grid(True, alpha=0.3, color=colors["grid"])
+
+        ax2 = self.figure.add_subplot(2, 1, 2, sharex=ax1)
+        ax2.set_facecolor(colors["ax_bg"])
+        ax2.plot(
+            distance_km,
+            battery_soc_pct,
+            linewidth=2.2,
+            color=colors["soc_line"],
+        )
+        ax2.axhline(
+            y=self.config.min_soc * 100.0,
+            color=colors["threshold"],
+            linestyle="--",
+            linewidth=1.4,
+            label=f"{self.config.min_soc * 100:.0f}% reserve",
+        )
+        initial_soc_pct = float(battery_soc_pct[0])
+        final_soc_pct = float(battery_soc_pct[-1])
+        loss_points = initial_soc_pct - final_soc_pct
+        outcome = (
+            f"SOC loss · {loss_points:.2f} percentage points"
+            if loss_points >= 0.0
+            else f"SOC gain · {-loss_points:.2f} percentage points"
+        )
+        ax2.set_title(outcome, color=colors["text"])
+        ax2.set_ylabel("Battery SOC (%)", color=colors["text"])
+        ax2.set_xlabel("Distance (km)", color=colors["text"])
+        lower_limit = min(0.0, np.floor(float(np.min(battery_soc_pct)) / 10.0) * 10.0)
+        ax2.set_ylim(lower_limit, 100.0)
+        ax2.legend(facecolor=colors["ax_bg"], labelcolor=colors["text"])
+        ax2.tick_params(colors=colors["text"])
+        ax2.grid(True, alpha=0.3, color=colors["grid"])
+
+        for axis in (ax1, ax2):
+            for spine in axis.spines.values():
+                spine.set_edgecolor(colors["grid"])
         self.figure.tight_layout(pad=1.2)
         self.canvas.draw()
 
@@ -1957,6 +2618,109 @@ class MainWindow(QMainWindow):
             self._redraw_map_from_selection()
             self._redraw_elevation_from_selection()
 
+    def _is_constant_drive_selected(self) -> bool:
+        return (
+            hasattr(self, "constant_drive_tab_index")
+            and self.scenario_tabs.currentIndex() == self.constant_drive_tab_index
+        )
+
+    def _on_scenario_changed(self, _index=None):
+        self._update_method_availability()
+        if hasattr(self, "run_btn"):
+            constant_drive = self._is_constant_drive_selected()
+            self.run_group.setTitle(
+                "Measure SOC change" if constant_drive else "Calculate strategy"
+            )
+            self.run_btn.setText(
+                "Run speed check" if constant_drive else "Run optimization"
+            )
+            self.run_btn.setToolTip(
+                "Simulate the selected constant-speed drive (Ctrl+Enter)"
+                if constant_drive
+                else "Calculate the selected strategy (Ctrl+Enter)"
+            )
+            self.run_status_label.setText("Ready · Ctrl+Enter to run")
+        if hasattr(self, "log_tabs"):
+            constant_drive = self._is_constant_drive_selected()
+            self.log_tabs.setTabEnabled(1, not constant_drive)
+            self.results_text.setPlaceholderText(
+                "Run the speed check to see SOC loss and energy use."
+                if constant_drive
+                else "Run an optimization to see the strategy summary."
+            )
+        if hasattr(self, "figure") and self.last_result is None:
+            self._draw_strategy_empty_state()
+        if hasattr(self, "map_figure"):
+            self._update_map_metric_availability()
+            self._redraw_map_from_selection()
+            self._redraw_elevation_from_selection()
+
+    def _on_constant_speed_changed(self, speed_kmh: int):
+        self.constant_speed_value_label.setText(f"{speed_kmh:d} km/h")
+        self.constant_soc_loss_label.setText("Awaiting run")
+        self.constant_soc_detail_label.setText(
+            "Run the drive to measure SOC loss at this speed."
+        )
+
+    def _on_constant_irradiance_changed(self, _ghi_w_m2: float):
+        self.constant_soc_loss_label.setText("Awaiting run")
+        self.constant_soc_detail_label.setText(
+            "Run the drive to measure SOC loss with this irradiance."
+        )
+
+    def _on_constant_irradiance_source_changed(self, _index=None):
+        constant_source = (
+            self.constant_irradiance_source_combo.currentData() == "constant"
+        )
+        self.constant_irradiance_fields_widget.setVisible(constant_source)
+        self.constant_solcast_hint.setVisible(not constant_source)
+        self.constant_soc_loss_label.setText("Awaiting run")
+        self.constant_soc_detail_label.setText("Run the drive to measure SOC loss.")
+
+    def _on_constant_drive_changed(self, _index=None):
+        gps_mode = self.constant_drive_mode_combo.currentData() == "gps"
+        self.constant_flat_fields_widget.setVisible(not gps_mode)
+        self.constant_gps_fields_widget.setVisible(gps_mode)
+        solcast_index = self.constant_irradiance_source_combo.findData("solcast")
+        solcast_item = self.constant_irradiance_source_combo.model().item(solcast_index)
+        if solcast_item is not None:
+            solcast_item.setEnabled(gps_mode)
+        if (
+            not gps_mode
+            and self.constant_irradiance_source_combo.currentData() == "solcast"
+        ):
+            self.constant_irradiance_source_combo.setCurrentIndex(
+                self.constant_irradiance_source_combo.findData("constant")
+            )
+        self._on_constant_irradiance_source_changed()
+        self.constant_soc_loss_label.setText("Awaiting run")
+        self.constant_soc_detail_label.setText("Run the drive to measure SOC loss.")
+        if hasattr(self, "map_figure"):
+            self._update_map_metric_availability()
+            self._redraw_map_from_selection()
+            self._redraw_elevation_from_selection()
+
+    def _constant_drive_settings(self) -> dict:
+        drive_mode = self.constant_drive_mode_combo.currentData()
+        settings = {
+            "speed_kmh": float(self.constant_speed_slider.value()),
+            "drive_mode": drive_mode,
+            "irradiance_source": self.constant_irradiance_source_combo.currentData(),
+            "constant_irradiance_w_m2": self.constant_irradiance_spin.value(),
+        }
+        if drive_mode == "flat":
+            settings["flat_distance_km"] = self.constant_distance_spin.value()
+        else:
+            settings.update(
+                {
+                    "start_latitude": float(self.constant_start_latitude_edit.text()),
+                    "start_longitude": float(self.constant_start_longitude_edit.text()),
+                    "end_latitude": float(self.constant_end_latitude_edit.text()),
+                    "end_longitude": float(self.constant_end_longitude_edit.text()),
+                }
+            )
+        return settings
+
     def _update_route_field_visibility(self):
         if not hasattr(self, "coordinate_fields_widget"):
             return
@@ -1973,15 +2737,32 @@ class MainWindow(QMainWindow):
         self.end_longitude_label.setVisible(not open_ended)
 
     def _update_method_availability(self):
-        """Keep the selected route optimizer available for both route modes."""
+        """Make optimizer availability match the selected simulation workflow."""
         if not hasattr(self, "method_combo"):
             return
-        self.method_combo.setEnabled(True)
-        self.method_combo.setToolTip(self._optimizer_tooltip)
+        constant_drive = self._is_constant_drive_selected()
+        self.method_combo.setEnabled(not constant_drive)
+        self.method_row_widget.setVisible(not constant_drive)
+        self.method_combo.setToolTip(
+            "A constant-speed check uses the physics model directly; no optimizer runs."
+            if constant_drive
+            else self._optimizer_tooltip
+        )
 
     def _current_route_slice(self):
         if self.route is None:
             return None
+        if self._is_constant_drive_selected():
+            if self.constant_drive_mode_combo.currentData() == "flat":
+                return None
+            return self.route.route_slice_between_coordinates(
+                float(self.constant_start_latitude_edit.text()),
+                float(self.constant_start_longitude_edit.text()),
+                float(self.constant_end_latitude_edit.text()),
+                float(self.constant_end_longitude_edit.text()),
+                max_snap_distance_m=self.config.route_snap_max_distance_m,
+                allow_intermediate_stops=True,
+            )
         mode = self.route_mode_combo.currentData()
         if self.no_endpoint_check.isChecked():
             if mode == "stops":
@@ -2331,20 +3112,32 @@ class MainWindow(QMainWindow):
             return
 
         method = self.method_combo.currentData()
-
         is_test = self.scenario_tabs.currentIndex() == 0
+        is_constant = self._is_constant_drive_selected()
         test_path = self.test_file_combo.currentData() if is_test else None
+        try:
+            constant_drive = self._constant_drive_settings() if is_constant else None
+        except ValueError as e:
+            self._log(f"Invalid model-check value: {e}")
+            self.log_tabs.setCurrentIndex(0)
+            self.run_status_label.setText(
+                "Model check needs attention · Review the coordinates"
+            )
+            return
 
         self._set_running(True)
         self.results_text.clear()
         self.iter_text.clear()
-        self.log_tabs.setCurrentIndex(1)
+        self.log_tabs.setCurrentIndex(0 if is_constant else 1)
 
         self.worker = SimulationWorker(
-            scenario="test" if is_test else "raceday",
+            scenario=(
+                "test" if is_test else ("constant" if is_constant else "raceday")
+            ),
             config=self.config,
             method=method,
             test_path=test_path,
+            constant_drive=constant_drive,
         )
         self.worker.log_signal.connect(self._log)
         self.worker.iter_signal.connect(self._iter_log)
@@ -2356,7 +3149,7 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.worker.terminate()
             self.worker.wait()
-            self._log("Optimization stopped by user.")
+            self._log("Run stopped by user.")
         self._set_running(False)
         self.run_status_label.setText("Run stopped · Adjust the setup or try again")
 
@@ -2378,7 +3171,43 @@ class MainWindow(QMainWindow):
                 self.map_metric_combo.findData("speed")
             )
         self._redraw_map_from_selection()
-        self.run_status_label.setText("Strategy ready · Review the output and summary")
+        if res.traces.get("simulation_kind") == "constant_speed":
+            self._update_constant_result_readout(res)
+            self.run_status_label.setText(
+                "Model check ready · Review SOC loss and the distance plot"
+            )
+        else:
+            self.run_status_label.setText(
+                "Strategy ready · Review the output and summary"
+            )
+
+    def _update_constant_result_readout(self, res):
+        traces = res.traces
+        battery_capacity_J = float(traces["battery_capacity_J"])
+        initial_soc_J = float(np.asarray(traces["Ebat_J"], dtype=float)[0])
+        loss_J = initial_soc_J - float(res.final_soc_J)
+        loss_points = loss_J / max(battery_capacity_J, 1.0e-9) * 100.0
+        elapsed_min = float(np.asarray(traces["time_s"], dtype=float)[-1]) / 60.0
+        distance_km = res.final_distance_m / 1000.0
+        energy_wh = loss_J / 3600.0
+        irradiance_metadata = traces.get("irradiance", {})
+        if irradiance_metadata.get("source") == "constant":
+            irradiance_text = (
+                f"{float(irradiance_metadata.get('ghi_W_m2', 0.0)):.0f} W/m²"
+            )
+        else:
+            average_ghi = float(np.mean(np.asarray(traces["ghi"], dtype=float)))
+            irradiance_text = f"Solcast · {average_ghi:.0f} W/m² avg"
+        if loss_points >= 0.0:
+            self.constant_soc_loss_label.setText(f"{loss_points:.2f} pp")
+            outcome = "SOC loss"
+        else:
+            self.constant_soc_loss_label.setText(f"+{-loss_points:.2f} pp")
+            outcome = "SOC gain"
+        self.constant_soc_detail_label.setText(
+            f"{outcome} · {abs(energy_wh):.1f} Wh · "
+            f"{distance_km:.1f} km in {elapsed_min:.1f} min · {irradiance_text}"
+        )
 
     def _on_error(self, msg):
         self._set_running(False)

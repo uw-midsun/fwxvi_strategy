@@ -12,11 +12,27 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 if __package__:
-    from .route import driving_window_seconds
+    from .route import (
+        ASC_2026_CHECKPOINT_HOLD_S,
+        ASC_2026_END_OF_DAY_GRACE_EARLY_S,
+        ASC_2026_LOOP_HOLD_S,
+        ASC_2026_MAX_SPEED_MPS,
+        ASC_2026_MIN_HIGHWAY_SPEED_MPS,
+        ASC_2026_STAGE_LOOP_HOLD_S,
+        driving_window_seconds,
+    )
     from .secrets import load_solcast_api_key
     from .simulation import VehicleParams
 else:  # pragma: no cover - supports running from simulation/
-    from route import driving_window_seconds
+    from route import (
+        ASC_2026_CHECKPOINT_HOLD_S,
+        ASC_2026_END_OF_DAY_GRACE_EARLY_S,
+        ASC_2026_LOOP_HOLD_S,
+        ASC_2026_MAX_SPEED_MPS,
+        ASC_2026_MIN_HIGHWAY_SPEED_MPS,
+        ASC_2026_STAGE_LOOP_HOLD_S,
+        driving_window_seconds,
+    )
     from secrets import load_solcast_api_key
     from simulation import VehicleParams
 
@@ -35,8 +51,8 @@ class SimConfig:
     horizon: float = 32400.0    # Driving time per day (s), default 9 hours
     driving_start_time: str = "09:00"
     driving_end_time: str = "18:00"
-    vmin: float = 8.94          # Minimum speed, 20 mph
-    vmax: float = 29.06         # Maximum speed, 65 mph
+    vmin: float = ASC_2026_MIN_HIGHWAY_SPEED_MPS  # Reg 12.22, 20 mph
+    vmax: float = ASC_2026_MAX_SPEED_MPS          # Reg 12.21, 65 mph
     method: str = "SLSQP"       # Optimization method
     max_iter: int = 2000        # Maximum iterations
     initial_soc: float = 1.0    # Battery SOC fraction at the selected start
@@ -81,10 +97,10 @@ class SimConfig:
     selected_end_longitude: float = -91.265937
     route_snap_max_distance_m: float = 2_000.0
     enable_optional_loops: bool = True
-    checkpoint_hold_s: float = 1800.0
-    stage_hold_s: float = 1800.0
-    loop_hold_s: float = 300.0
-    end_of_day_grace_early_s: float = 900.0
+    checkpoint_hold_s: float = ASC_2026_CHECKPOINT_HOLD_S
+    stage_hold_s: float = ASC_2026_STAGE_LOOP_HOLD_S
+    loop_hold_s: float = ASC_2026_LOOP_HOLD_S
+    end_of_day_grace_early_s: float = ASC_2026_END_OF_DAY_GRACE_EARLY_S
     loop_close_time: Optional[str] = None
     stage_close_time: Optional[str] = None
     enable_stationary_charging: bool = True
@@ -223,8 +239,8 @@ class SimConfig:
             ("horizon", self.horizon, "s", "Driving time per day"),
             ("driving_start_time", self.driving_start_time, "", "Driving start time"),
             ("driving_end_time", self.driving_end_time, "", "Driving end time"),
-            ("vmin", self.vmin, "m/s", "Minimum speed"),
-            ("vmax", self.vmax, "m/s", "Maximum speed"),
+            ("vmin", self.vmin * 3.6, "km/h", "Minimum speed"),
+            ("vmax", self.vmax * 3.6, "km/h", "Maximum speed"),
             ("method", self.method, "", "Optimization method"),
             ("max_iter", self.max_iter, "", "Max iterations"),
             ("initial_soc", self.initial_soc, "", "Starting battery SOC fraction"),
