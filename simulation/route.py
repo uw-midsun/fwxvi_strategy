@@ -41,7 +41,9 @@ class SegmentFileSpec:
 
 
 ASC_2026_SEGMENT_FILES: tuple[SegmentFileSpec, ...] = (
-    SegmentFileSpec("Seg1A.gpx", "1A", "Minneapolis, MN", "La Crosse, WI", "checkpoint"),
+    SegmentFileSpec(
+        "Seg1A.gpx", "1A", "Minneapolis, MN", "La Crosse, WI", "checkpoint"
+    ),
     SegmentFileSpec("Seg1B.gpx", "1B", "La Crosse, WI", "Normal, IL", "checkpoint"),
     SegmentFileSpec("Seg1C.gpx", "1C", "Normal, IL", "Edwardsville, IL", "stage_stop"),
     SegmentFileSpec("Seg2D.gpx", "2D", "Edwardsville, IL", "Rolla, MO", "checkpoint"),
@@ -105,8 +107,19 @@ class OptionalLoop:
 
 
 @dataclass(frozen=True)
+class RoutePosition:
+    """A GPS coordinate projected onto the official ASC base route."""
+
+    route_distance_m: float
+    latitude: float
+    longitude: float
+    elevation_m: float
+    snap_distance_m: float
+
+
+@dataclass(frozen=True)
 class RouteSlice:
-    """A selected checkpoint-to-checkpoint route section for simulation."""
+    """A selected section of the official base route for simulation."""
 
     label: str
     start_stop_id: str
@@ -117,6 +130,10 @@ class RouteSlice:
     distance_m: np.ndarray
     bearing_deg: np.ndarray
     grade_deg: np.ndarray
+    start_route_distance_m: float | None = None
+    end_route_distance_m: float | None = None
+    start_snap_distance_m: float = 0.0
+    end_snap_distance_m: float = 0.0
 
     @property
     def total_distance_m(self) -> float:
@@ -212,6 +229,182 @@ class AscRoute:
             distance_m=distance_m,
             bearing_deg=np.concatenate(bearing_parts),
             grade_deg=grade_angles(elevation_m, distance_m, window_size=1),
+            start_route_distance_m=start_stop.route_distance_m,
+            end_route_distance_m=end_stop.route_distance_m,
+        )
+
+    def snap_to_base_route(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        max_distance_m: float = 2_000.0,
+    ) -> RoutePosition:
+        """Project a GPS coordinate onto the nearest official base-route segment.
+
+        Segment files are evaluated separately so a point cannot snap onto an
+        artificial straight connector between two GPX files at a control area.
+        ``route_distance_m`` is measured from the beginning of the base route.
+        """
+        _validate_coordinate(latitude, longitude)
+        if not math.isfinite(max_distance_m) or max_distance_m <= 0.0:
+            raise ValueError("Maximum route snap distance must be positive.")
+        if not self.base_segments:
+            raise ValueError("The loaded route has no base segments.")
+
+        best: RoutePosition | None = None
+        route_offset_m = 0.0
+        for segment in self.base_segments:
+            local = _snap_to_track(segment, latitude, longitude)
+            candidate = RoutePosition(
+                route_distance_m=route_offset_m + local.route_distance_m,
+                latitude=local.latitude,
+                longitude=local.longitude,
+                elevation_m=local.elevation_m,
+                snap_distance_m=local.snap_distance_m,
+            )
+            if best is None or candidate.snap_distance_m < best.snap_distance_m:
+                best = candidate
+            route_offset_m += segment.total_distance_m
+
+        assert best is not None  # Every parsed base segment has at least one point.
+        if best.snap_distance_m > max_distance_m:
+            raise ValueError(
+                "GPS coordinate is "
+                f"{best.snap_distance_m / 1000.0:.2f} km from the ASC base route; "
+                f"the allowed snap distance is {max_distance_m / 1000.0:.2f} km."
+            )
+        return best
+
+    def route_slice_between_coordinates(
+        self,
+        start_latitude: float,
+        start_longitude: float,
+        end_latitude: float,
+        end_longitude: float,
+        *,
+        max_snap_distance_m: float = 2_000.0,
+    ) -> RouteSlice:
+        """Build a forward base-route slice between two snapped GPS points."""
+        start = self.snap_to_base_route(
+            start_latitude,
+            start_longitude,
+            max_distance_m=max_snap_distance_m,
+        )
+        end = self.snap_to_base_route(
+            end_latitude,
+            end_longitude,
+            max_distance_m=max_snap_distance_m,
+        )
+        if end.route_distance_m <= start.route_distance_m + 1.0:
+            raise ValueError(
+                "End GPS point must be farther along the official ASC base route "
+                "than the start GPS point."
+            )
+        intermediate_stops = [
+            stop
+            for stop in self.stops
+            if stop.route_distance_m is not None
+            and start.route_distance_m + 1.0
+            < stop.route_distance_m
+            < end.route_distance_m - 1.0
+        ]
+        if intermediate_stops:
+            names = ", ".join(stop.name for stop in intermediate_stops)
+            raise ValueError(
+                "GPS route slice crosses an intermediate mandatory control "
+                f"({names}). End the plan at that control and start a new plan "
+                "after its required hold."
+            )
+
+        full_route = self.route_slice(self.stops[0].id, self.stops[-1].id)
+        start_stop = self.stop_at_distance(start.route_distance_m, tolerance_m=50.0)
+        end_stop = self.stop_at_distance(end.route_distance_m, tolerance_m=50.0)
+        start_label = (
+            start_stop.name
+            if start_stop is not None
+            else f"GPS {start.latitude:.5f}, {start.longitude:.5f}"
+        )
+        end_label = (
+            end_stop.name
+            if end_stop is not None
+            else f"GPS {end.latitude:.5f}, {end.longitude:.5f}"
+        )
+        sliced = _slice_route_by_distance(
+            full_route,
+            start,
+            end,
+            label=f"{start_label} to {end_label}",
+            start_stop_id=start_stop.id if start_stop is not None else "gps-start",
+            end_stop_id=end_stop.id if end_stop is not None else "gps-end",
+        )
+        return sliced
+
+    def next_stage_boundary_after_distance(self, distance_m: float) -> RouteStop:
+        """Return the next Stage Point or finish after a base-route position."""
+        for stop in self.stops:
+            if (
+                stop.kind in {"stage_stop", "finish"}
+                and stop.route_distance_m is not None
+                and stop.route_distance_m > distance_m + 1.0
+            ):
+                return stop
+        raise ValueError(
+            "No ASC Stage Point or finish remains after the selected start."
+        )
+
+    def route_slice_to_next_stage(self, start_stop_id: str) -> RouteSlice:
+        """Build the remaining base route from a control to its Stage Point."""
+        start_stop = self.stop_by_id(start_stop_id)
+        if start_stop.route_distance_m is None:
+            raise ValueError(f"{start_stop.name} has no base-route distance.")
+        boundary = self.next_stage_boundary_after_distance(start_stop.route_distance_m)
+        return self.route_slice(start_stop.id, boundary.id)
+
+    def route_slice_from_coordinate_to_next_stage(
+        self,
+        start_latitude: float,
+        start_longitude: float,
+        *,
+        max_snap_distance_m: float = 2_000.0,
+    ) -> RouteSlice:
+        """Build a forward slice from a GPS point to the next Stage Point."""
+        start = self.snap_to_base_route(
+            start_latitude,
+            start_longitude,
+            max_distance_m=max_snap_distance_m,
+        )
+        boundary = self.next_stage_boundary_after_distance(start.route_distance_m)
+        assert boundary.route_distance_m is not None
+
+        full_route = self.route_slice(self.stops[0].id, self.stops[-1].id)
+        end_distance_m = float(boundary.route_distance_m)
+        end = RoutePosition(
+            route_distance_m=end_distance_m,
+            latitude=float(
+                np.interp(end_distance_m, full_route.distance_m, full_route.lat)
+            ),
+            longitude=float(
+                np.interp(end_distance_m, full_route.distance_m, full_route.lon)
+            ),
+            elevation_m=float(
+                np.interp(end_distance_m, full_route.distance_m, full_route.elevation_m)
+            ),
+            snap_distance_m=0.0,
+        )
+        start_stop = self.stop_at_distance(start.route_distance_m, tolerance_m=50.0)
+        start_label = (
+            start_stop.name
+            if start_stop is not None
+            else f"GPS {start.latitude:.5f}, {start.longitude:.5f}"
+        )
+        return _slice_route_by_distance(
+            full_route,
+            start,
+            end,
+            label=f"{start_label} onward · Stage Point {boundary.name}",
+            start_stop_id=start_stop.id if start_stop is not None else "gps-start",
+            end_stop_id=boundary.id,
         )
 
     def segment_slice(self, segment_id: str) -> RouteSlice:
@@ -246,7 +439,9 @@ class AscRoute:
                 return stop
         return None
 
-    def stop_at_distance(self, distance_m: float, tolerance_m: float = 1.0) -> RouteStop | None:
+    def stop_at_distance(
+        self, distance_m: float, tolerance_m: float = 1.0
+    ) -> RouteStop | None:
         """Return a route stop at a cumulative base-route distance, if any."""
         for stop in self.stops:
             if stop.route_distance_m is None:
@@ -273,7 +468,11 @@ class AscRoute:
                     "Unknown",
                 )
                 finish = next(
-                    (stop.name for stop in self.stops if stop.id == segment.end_stop_id),
+                    (
+                        stop.name
+                        for stop in self.stops
+                        if stop.id == segment.end_stop_id
+                    ),
                     "Unknown",
                 )
                 into_segment_km = max(0.0, distance_m - offset) / 1000.0
@@ -328,7 +527,9 @@ def _load_individual_asc_2026_route(route_dir: Path) -> AscRoute:
             description=f"{spec.start_name} to {spec.end_name}",
         )
 
-        start_kind: StopKind = "start" if idx == 0 else stops_by_name[spec.start_name].kind
+        start_kind: StopKind = (
+            "start" if idx == 0 else stops_by_name[spec.start_name].kind
+        )
         start_stop = stops_by_name.get(spec.start_name)
         if start_stop is None:
             start_stop = RouteStop(
@@ -450,9 +651,7 @@ def interpolate_route_slice(
     distance_m = np.arange(0.0, route_slice.total_distance_m, spacing_m)
     if len(distance_m) == 0 or distance_m[-1] < route_slice.total_distance_m:
         distance_m = np.append(distance_m, route_slice.total_distance_m)
-    elevation_m = np.interp(
-        distance_m, route_slice.distance_m, route_slice.elevation_m
-    )
+    elevation_m = np.interp(distance_m, route_slice.distance_m, route_slice.elevation_m)
     return RouteSlice(
         label=route_slice.label,
         start_stop_id=route_slice.start_stop_id,
@@ -465,7 +664,159 @@ def interpolate_route_slice(
             distance_m, route_slice.distance_m, route_slice.bearing_deg
         ),
         grade_deg=grade_angles(elevation_m, distance_m, window_size=1),
+        start_route_distance_m=route_slice.start_route_distance_m,
+        end_route_distance_m=route_slice.end_route_distance_m,
+        start_snap_distance_m=route_slice.start_snap_distance_m,
+        end_snap_distance_m=route_slice.end_snap_distance_m,
     )
+
+
+def _snap_to_track(
+    track: RouteTrack, latitude: float, longitude: float
+) -> RoutePosition:
+    """Return the nearest projection of a coordinate onto one route track."""
+    if len(track.lat) == 0:
+        raise ValueError(f"Route track {track.id} has no points.")
+    if len(track.lat) == 1:
+        return RoutePosition(
+            route_distance_m=0.0,
+            latitude=float(track.lat[0]),
+            longitude=float(track.lon[0]),
+            elevation_m=float(track.elevation_m[0]),
+            snap_distance_m=haversine(
+                latitude, longitude, float(track.lat[0]), float(track.lon[0])
+            ),
+        )
+
+    earth_radius_m = 6_371_000.0
+    latitude_scale = math.pi * earth_radius_m / 180.0
+    longitude_scale = latitude_scale * math.cos(math.radians(latitude))
+    x = (np.asarray(track.lon, dtype=float) - longitude) * longitude_scale
+    y = (np.asarray(track.lat, dtype=float) - latitude) * latitude_scale
+    start_xy = np.column_stack((x[:-1], y[:-1]))
+    delta_xy = np.column_stack((np.diff(x), np.diff(y)))
+    lengths_sq = np.sum(delta_xy * delta_xy, axis=1)
+    projection = np.zeros(len(delta_xy), dtype=float)
+    usable = lengths_sq > 1.0e-12
+    projection[usable] = (
+        -np.sum(start_xy[usable] * delta_xy[usable], axis=1) / lengths_sq[usable]
+    )
+    projection = np.clip(projection, 0.0, 1.0)
+    projected_xy = start_xy + projection[:, None] * delta_xy
+    projected_distance_sq = np.sum(projected_xy * projected_xy, axis=1)
+    segment_index = int(np.argmin(projected_distance_sq))
+    fraction = float(projection[segment_index])
+
+    snapped_latitude = float(
+        track.lat[segment_index]
+        + fraction * (track.lat[segment_index + 1] - track.lat[segment_index])
+    )
+    snapped_longitude = float(
+        track.lon[segment_index]
+        + fraction * (track.lon[segment_index + 1] - track.lon[segment_index])
+    )
+    snapped_elevation_m = float(
+        track.elevation_m[segment_index]
+        + fraction
+        * (track.elevation_m[segment_index + 1] - track.elevation_m[segment_index])
+    )
+    route_distance_m = float(
+        track.distance_m[segment_index]
+        + fraction
+        * (track.distance_m[segment_index + 1] - track.distance_m[segment_index])
+    )
+    return RoutePosition(
+        route_distance_m=route_distance_m,
+        latitude=snapped_latitude,
+        longitude=snapped_longitude,
+        elevation_m=snapped_elevation_m,
+        snap_distance_m=haversine(
+            latitude, longitude, snapped_latitude, snapped_longitude
+        ),
+    )
+
+
+def _slice_route_by_distance(
+    full_route: RouteSlice,
+    start: RoutePosition,
+    end: RoutePosition,
+    *,
+    label: str,
+    start_stop_id: str,
+    end_stop_id: str,
+) -> RouteSlice:
+    """Cut a route slice at two along-route distances, including exact bounds."""
+    source_distance_m = np.asarray(full_route.distance_m, dtype=float)
+    interior = (source_distance_m > start.route_distance_m + 1.0e-6) & (
+        source_distance_m < end.route_distance_m - 1.0e-6
+    )
+    absolute_distance_m = np.concatenate(
+        (
+            np.asarray([start.route_distance_m]),
+            source_distance_m[interior],
+            np.asarray([end.route_distance_m]),
+        )
+    )
+    latitude = np.concatenate(
+        (
+            np.asarray([start.latitude]),
+            full_route.lat[interior],
+            np.asarray([end.latitude]),
+        )
+    )
+    longitude = np.concatenate(
+        (
+            np.asarray([start.longitude]),
+            full_route.lon[interior],
+            np.asarray([end.longitude]),
+        )
+    )
+    elevation_m = np.concatenate(
+        (
+            np.asarray(
+                [
+                    np.interp(
+                        start.route_distance_m,
+                        source_distance_m,
+                        full_route.elevation_m,
+                    )
+                ]
+            ),
+            full_route.elevation_m[interior],
+            np.asarray(
+                [
+                    np.interp(
+                        end.route_distance_m,
+                        source_distance_m,
+                        full_route.elevation_m,
+                    )
+                ]
+            ),
+        )
+    )
+    distance_m = absolute_distance_m - start.route_distance_m
+    return RouteSlice(
+        label=label,
+        start_stop_id=start_stop_id,
+        end_stop_id=end_stop_id,
+        lat=latitude,
+        lon=longitude,
+        elevation_m=elevation_m,
+        distance_m=distance_m,
+        bearing_deg=bearing(latitude, longitude),
+        grade_deg=grade_angles(elevation_m, distance_m, window_size=1),
+        start_route_distance_m=start.route_distance_m,
+        end_route_distance_m=end.route_distance_m,
+        start_snap_distance_m=start.snap_distance_m,
+        end_snap_distance_m=end.snap_distance_m,
+    )
+
+
+def _validate_coordinate(latitude: float, longitude: float) -> None:
+    if not math.isfinite(latitude) or not -90.0 <= latitude <= 90.0:
+        raise ValueError("Latitude must be a finite value between -90 and 90.")
+    if not math.isfinite(longitude) or not -180.0 <= longitude <= 180.0:
+        raise ValueError("Longitude must be a finite value between -180 and 180.")
 
 
 def parse_stops(path: str | Path) -> list[RouteStop]:

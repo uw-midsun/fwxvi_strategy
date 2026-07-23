@@ -60,9 +60,7 @@ def test_concatenated_route_preserves_segment_work_without_false_boundary_grades
 
 
 def test_piecewise_grade_lookup_preserves_route_elevation_change():
-    route_slice = load_asc_2026_route().route_slice(
-        "minneapolis-mn", "amarillo-tx"
-    )
+    route_slice = load_asc_2026_route().route_slice("minneapolis-mn", "amarillo-tx")
     interval_distance_m = np.diff(route_slice.distance_m)
     sample_distance_m = route_slice.distance_m[:-1]
     sampled_grade_deg = grade_at_distance(
@@ -77,9 +75,7 @@ def test_piecewise_grade_lookup_preserves_route_elevation_change():
 
 
 def test_interval_grade_conserves_elevation_at_coarse_resolution():
-    route_slice = load_asc_2026_route().route_slice(
-        "minneapolis-mn", "amarillo-tx"
-    )
+    route_slice = load_asc_2026_route().route_slice("minneapolis-mn", "amarillo-tx")
     starts = np.arange(0.0, route_slice.total_distance_m, 25_000.0)
     ends = np.minimum(starts + 25_000.0, route_slice.total_distance_m)
     angles_deg = interval_grade_angles(
@@ -89,9 +85,7 @@ def test_interval_grade_conserves_elevation_at_coarse_resolution():
         route_slice.elevation_m,
     )
 
-    reconstructed_gain_m = np.sum(
-        np.sin(np.deg2rad(angles_deg)) * (ends - starts)
-    )
+    reconstructed_gain_m = np.sum(np.sin(np.deg2rad(angles_deg)) * (ends - starts))
     endpoint_gain_m = route_slice.elevation_m[-1] - route_slice.elevation_m[0]
     assert np.isclose(reconstructed_gain_m, endpoint_gain_m, atol=1e-9)
 

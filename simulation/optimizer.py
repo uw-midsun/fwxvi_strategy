@@ -56,6 +56,7 @@ _METHOD_ALIASES = {
     "bruteforce": "exhaustive",
 }
 
+
 class OptimizationInfeasibleError(RuntimeError):
     """Raised when an optimizer evaluates candidates but verifies none feasible."""
 
@@ -91,6 +92,7 @@ class OptimizeConfig:
     target_distance: float | None = None
     integration_dt: float | None = None
     clock_start_s: float = 0.0
+    initial_soc_J: float | None = None
     soc_objective_weight: float = 1.0
     distance_tolerance_m: float = 1.0
     solver_tolerance: float = 1.0e-7
@@ -178,14 +180,16 @@ def validate_optimize_config(
         _require_finite("integration_dt", cfg.integration_dt)
         if cfg.integration_dt <= 0.0:
             raise ValueError("integration_dt must be greater than zero when set.")
+    if cfg.initial_soc_J is not None:
+        _require_finite("initial_soc_J", cfg.initial_soc_J)
+        if cfg.initial_soc_J < 0.0:
+            raise ValueError("initial_soc_J cannot be negative.")
 
     _require_positive_integer("max_iter", cfg.max_iter)
     _require_positive_integer("population_size", cfg.population_size)
     _require_positive_integer("global_max_iter", cfg.global_max_iter)
     _require_positive_integer("exhaustive_grid_size", cfg.exhaustive_grid_size)
-    _require_positive_integer(
-        "exhaustive_max_profiles", cfg.exhaustive_max_profiles
-    )
+    _require_positive_integer("exhaustive_max_profiles", cfg.exhaustive_max_profiles)
     if cfg.exhaustive_grid_size < 2:
         raise ValueError("exhaustive_grid_size must be at least 2.")
     if not isinstance(cfg.random_seed, (int, np.integer)):
@@ -227,8 +231,7 @@ def validate_optimize_config(
             )
         if (
             cfg.max_distance is not None
-            and cfg.target_distance
-            > cfg.max_distance + numerical_distance_tolerance
+            and cfg.target_distance > cfg.max_distance + numerical_distance_tolerance
         ):
             raise ValueError("target_distance cannot exceed max_distance.")
 
@@ -236,6 +239,8 @@ def validate_optimize_config(
         _require_finite("bat_max_energy", params.bat_max_energy)
         if params.bat_max_energy <= 0.0:
             raise ValueError("Vehicle battery capacity must be greater than zero.")
+        if cfg.initial_soc_J is not None and cfg.initial_soc_J > params.bat_max_energy:
+            raise ValueError("initial_soc_J cannot exceed battery capacity.")
 
     # Validate the method here too so configuration failures occur before any
     # expensive simulation or SciPy import.
@@ -407,10 +412,7 @@ def exhaustive_search_velocity(
     last_best = math.inf
     for speeds_tuple in itertools.product(speed_grid, repeat=n_steps):
         evaluation = tracker.observe(np.asarray(speeds_tuple, dtype=float))
-        if (
-            _is_feasible(evaluation, method_cfg)
-            and evaluation.objective < last_best
-        ):
+        if _is_feasible(evaluation, method_cfg) and evaluation.objective < last_best:
             last_best = evaluation.objective
             iter_log(
                 "New exhaustive best: "
@@ -453,9 +455,7 @@ class _ProfileEvaluator:
             )
         if not np.all(np.isfinite(speeds)):
             raise ValueError("Speed profiles must contain only finite values.")
-        if self._last_speeds is not None and np.array_equal(
-            speeds, self._last_speeds
-        ):
+        if self._last_speeds is not None and np.array_equal(speeds, self._last_speeds):
             # Evaluations are immutable and speed arrays are copied below.
             return self._last_evaluation  # type: ignore[return-value]
 
@@ -472,13 +472,13 @@ class _ProfileEvaluator:
             self.params,
             integration_dt=self.cfg.integration_dt,
             clock_start_s=self.cfg.clock_start_s,
+            initial_soc_J=self.cfg.initial_soc_J,
         )
         raw_battery = np.asarray(result.traces["Ebat_raw_J"], dtype=float)
         if raw_battery.size < 2 or not np.all(np.isfinite(raw_battery)):
             raise ValueError("Simulation returned an invalid battery-energy trace.")
         if not (
-            math.isfinite(result.final_distance_m)
-            and math.isfinite(result.final_soc_J)
+            math.isfinite(result.final_distance_m) and math.isfinite(result.final_soc_J)
         ):
             raise ValueError("Simulation returned a non-finite final state.")
 
@@ -690,8 +690,9 @@ def _scipy_constraints(
             # simulation samples as speeds move.  A scalar worst-case margin
             # preserves the all-times reserve requirement while keeping the
             # constraint dimension fixed for SLSQP and COBYLA.
-            "fun": lambda speeds: evaluator.evaluate(speeds).min_soc_margin_J
-            / battery_capacity,
+            "fun": lambda speeds: (
+                evaluator.evaluate(speeds).min_soc_margin_J / battery_capacity
+            ),
         }
     ]
 
@@ -701,10 +702,12 @@ def _scipy_constraints(
             {
                 "type": "ineq",
                 "fun": lambda speeds: (
-                    cfg.max_distance
-                    - evaluator.evaluate(speeds).result.final_distance_m
-                )
-                / distance_scale,
+                    (
+                        cfg.max_distance
+                        - evaluator.evaluate(speeds).result.final_distance_m
+                    )
+                    / distance_scale
+                ),
             }
         )
 
@@ -714,15 +717,17 @@ def _scipy_constraints(
         constraints.append(
             {
                 "type": "ineq",
-                "fun": lambda speeds: np.asarray(
-                    [
-                        target
-                        + tolerance
-                        - evaluator.evaluate(speeds).result.final_distance_m,
-                        evaluator.evaluate(speeds).result.final_distance_m - target,
-                    ]
-                )
-                / tolerance,
+                "fun": lambda speeds: (
+                    np.asarray(
+                        [
+                            target
+                            + tolerance
+                            - evaluator.evaluate(speeds).result.final_distance_m,
+                            evaluator.evaluate(speeds).result.final_distance_m - target,
+                        ]
+                    )
+                    / tolerance
+                ),
             }
         )
 
@@ -731,13 +736,15 @@ def _scipy_constraints(
         constraints.append(
             {
                 "type": "ineq",
-                "fun": lambda speeds: np.concatenate(
-                    (
-                        np.asarray(speeds, dtype=float) - cfg.vmin,
-                        cfg.vmax - np.asarray(speeds, dtype=float),
+                "fun": lambda speeds: (
+                    np.concatenate(
+                        (
+                            np.asarray(speeds, dtype=float) - cfg.vmin,
+                            cfg.vmax - np.asarray(speeds, dtype=float),
+                        )
                     )
-                )
-                / speed_scale,
+                    / speed_scale
+                ),
             }
         )
     return constraints
@@ -754,14 +761,10 @@ def _initial_speed_profiles(
         initial_speed = cfg.vmin
     initial_speed = float(np.clip(initial_speed, cfg.vmin, cfg.vmax))
     constant = np.full(n_steps, initial_speed, dtype=float)
-    return constant, _initial_speed_profile(
-        n_steps, initial_speed, cfg.vmin, cfg.vmax
-    )
+    return constant, _initial_speed_profile(n_steps, initial_speed, cfg.vmin, cfg.vmax)
 
 
-def _project_speeds_to_target(
-    speeds: np.ndarray, cfg: OptimizeConfig
-) -> np.ndarray:
+def _project_speeds_to_target(speeds: np.ndarray, cfg: OptimizeConfig) -> np.ndarray:
     """Project a bounded profile onto the exact target-distance hyperplane.
 
     Differential evolution does not natively preserve equality constraints.
@@ -778,16 +781,12 @@ def _project_speeds_to_target(
     upper_shift = cfg.vmax - float(np.min(values))
     for _ in range(80):
         midpoint = 0.5 * (lower_shift + upper_shift)
-        candidate_sum = float(
-            np.sum(np.clip(values + midpoint, cfg.vmin, cfg.vmax))
-        )
+        candidate_sum = float(np.sum(np.clip(values + midpoint, cfg.vmin, cfg.vmax)))
         if candidate_sum < required_sum:
             lower_shift = midpoint
         else:
             upper_shift = midpoint
-    projected = np.clip(
-        values + 0.5 * (lower_shift + upper_shift), cfg.vmin, cfg.vmax
-    )
+    projected = np.clip(values + 0.5 * (lower_shift + upper_shift), cfg.vmin, cfg.vmax)
 
     # Remove the last few ulps of bisection error without moving any component
     # outside the box. This makes d0 + sum(v)*dt equal the requested target to
@@ -901,13 +900,10 @@ def _is_feasible(evaluation: _ProfileEvaluation, cfg: OptimizeConfig) -> bool:
         and evaluation.max_distance_margin_m < -cfg.distance_tolerance_m
     ):
         return False
-    if (
-        evaluation.target_distance_error_m is not None
-        and not (
-            -_target_numerical_tolerance_m(cfg)
-            <= evaluation.target_distance_error_m
-            <= cfg.distance_tolerance_m
-        )
+    if evaluation.target_distance_error_m is not None and not (
+        -_target_numerical_tolerance_m(cfg)
+        <= evaluation.target_distance_error_m
+        <= cfg.distance_tolerance_m
     ):
         return False
     return True
@@ -968,9 +964,7 @@ def _log_iteration(
     )
 
 
-def _soc_percent(
-    evaluation: _ProfileEvaluation, params: VehicleParams
-) -> float:
+def _soc_percent(evaluation: _ProfileEvaluation, params: VehicleParams) -> float:
     return evaluation.result.final_soc_J / params.bat_max_energy * 100.0
 
 

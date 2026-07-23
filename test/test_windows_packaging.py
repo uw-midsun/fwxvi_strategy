@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import stat
 import tomllib
 
 
@@ -99,6 +100,25 @@ def test_windows_builder_accepts_any_supported_python_three_launcher():
 
     assert '$BootstrapArgs = @("-3")' in build_script
     assert "sys.version_info >= (3, 11)" in build_script
+
+
+def test_wsl_builder_delegates_to_windows_and_exports_a_runnable_app():
+    wrapper_path = WINDOWS_PACKAGING / "build-from-wsl.sh"
+    wrapper = wrapper_path.read_text(encoding="utf-8")
+    staging = (WINDOWS_PACKAGING / "build-from-wsl.ps1").read_text(encoding="utf-8")
+
+    assert wrapper_path.stat().st_mode & stat.S_IXUSR
+    assert "wslpath" in wrapper
+    assert "powershell.exe" in wrapper
+    assert "--require-installer" in wrapper
+    assert "$env:TEMP" in staging
+    assert "robocopy.exe" in staging
+    assert '".env.*"' in staging
+    assert '"venv"' in staging
+    assert '"fwxvi_telemetry_client"' in staging
+    assert '"FWXVI Strategy.exe"' in staging
+    assert ".fwxvi-strategy-build" in staging
+    assert "Remove-Item -LiteralPath $StagingRoot" in staging
 
 
 def test_windows_workflow_runs_tests_before_building_release_artifacts():

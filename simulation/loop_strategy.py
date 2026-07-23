@@ -37,6 +37,7 @@ class LoopAction:
     duration_s: float
     hold_s: float
     speed_mps: float
+    drive_final_soc_J: float
     final_soc_J: float
 
 
@@ -125,7 +126,8 @@ def choose_loop_strategy(
             if np.min(soc_trace_J) < min_soc_J:
                 rejected.append(f"{loop.name}: insufficient SOC")
                 continue
-            final_soc_J = float(soc_trace_J[-1])
+            drive_final_soc_J = float(soc_trace_J[-1])
+            final_soc_J = drive_final_soc_J
             if hold_charge_fn is not None and loop_hold_s > 0.0:
                 final_soc_J = float(
                     hold_charge_fn(final_soc_J, loop_finish_s, loop_hold_s)
@@ -137,13 +139,21 @@ def choose_loop_strategy(
                     rejected.append(f"{loop.name}: insufficient SOC after loop hold")
                     continue
             feasible.append(
-                (loop.distance_m / total_elapsed_s, loop, duration_s, final_soc_J)
+                (
+                    loop.distance_m / total_elapsed_s,
+                    loop,
+                    duration_s,
+                    drive_final_soc_J,
+                    final_soc_J,
+                )
             )
 
         if not feasible:
             break
 
-        _, loop, duration_s, final_soc_J = max(feasible, key=lambda item: item[0])
+        _, loop, duration_s, drive_final_soc_J, final_soc_J = max(
+            feasible, key=lambda item: item[0]
+        )
         elapsed_s += duration_s + loop_hold_s
         soc_J = final_soc_J
         actions.append(
@@ -157,6 +167,7 @@ def choose_loop_strategy(
                 speed_mps=max(
                     average_speed_mps, loop.min_speed_mps or average_speed_mps
                 ),
+                drive_final_soc_J=drive_final_soc_J,
                 final_soc_J=soc_J,
             )
         )

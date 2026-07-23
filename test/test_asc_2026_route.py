@@ -1,7 +1,7 @@
 import numpy as np
+import pytest
 
 from simulation.config import SimConfig
-from simulation.irradiance import DisabledIrradiance
 from simulation.loop_strategy import choose_loop_strategy
 from simulation.route import (
     driving_window_seconds,
@@ -10,7 +10,6 @@ from simulation.route import (
 )
 from simulation.scenarios import run_raceday_scenario
 from simulation.simulation import VehicleParams, simulate
-from simulation.tour_strategy import plan_full_tour
 
 
 def _no_sun(clock_s):
@@ -160,64 +159,153 @@ def test_loop_strategy_reports_extended_loop_choice():
     assert result.actions[0].loop_kind == "extended"
 
 
-def test_full_tour_plan_reports_endpoint_when_energy_limited():
+def test_gps_points_snap_to_a_forward_official_route_slice():
     route = load_asc_2026_route()
-    cfg = SimConfig(
-        route_selection_mode="tour",
-        planner_speed_mps=25.0,
-        tour_max_days=1,
-        integration_dt=300.0,
-        enable_optional_loops=False,
+    segment = route.base_segments[0]
+    start_index = len(segment.lat) // 4
+    end_index = 3 * len(segment.lat) // 4
+
+    route_slice = route.route_slice_between_coordinates(
+        float(segment.lat[start_index]),
+        float(segment.lon[start_index]),
+        float(segment.lat[end_index]),
+        float(segment.lon[end_index]),
     )
 
-    result = plan_full_tour(route, cfg, DisabledIrradiance())
-    plan = result.traces["tour_plan"]
+    expected_distance_m = (
+        segment.distance_m[end_index] - segment.distance_m[start_index]
+    )
+    assert route_slice.start_snap_distance_m < 1.0
+    assert route_slice.end_snap_distance_m < 1.0
+    assert route_slice.total_distance_m == pytest.approx(expected_distance_m, abs=1.0)
+    assert route_slice.distance_m[0] == 0.0
+    assert np.all(np.diff(route_slice.distance_m) > 0.0)
 
-    assert not plan.completed_base_route
-    assert plan.base_distance_m > 0.0
-    assert "Segment" in plan.endpoint_label
-    assert plan.warnings
 
-
-def test_full_tour_plan_recommends_loops_without_losing_base_finish():
+def test_gps_route_slice_rejects_reverse_or_distant_points():
     route = load_asc_2026_route()
-    cfg = SimConfig(
-        route_selection_mode="tour",
-        planner_speed_mps=25.0,
-        tour_max_days=4,
-        integration_dt=300.0,
-        enable_optional_loops=True,
+    segment = route.base_segments[0]
+
+    with pytest.raises(ValueError, match="farther along"):
+        route.route_slice_between_coordinates(
+            float(segment.lat[-1]),
+            float(segment.lon[-1]),
+            float(segment.lat[0]),
+            float(segment.lon[0]),
+        )
+    with pytest.raises(ValueError, match="from the ASC base route"):
+        route.snap_to_base_route(0.0, 0.0, max_distance_m=100.0)
+
+
+def test_gps_route_slice_cannot_skip_an_intermediate_control():
+    route = load_asc_2026_route()
+
+    with pytest.raises(ValueError, match="intermediate mandatory control"):
+        route.route_slice_between_coordinates(
+            route.stops[0].lat,
+            route.stops[0].lon,
+            route.stops[2].lat,
+            route.stops[2].lon,
+        )
+
+
+def test_open_ended_route_uses_next_stage_point_from_control_or_gps():
+    route = load_asc_2026_route()
+
+    from_control = route.route_slice_to_next_stage("minneapolis-mn")
+    assert from_control.end_stop_id == "edwardsville-il"
+    assert from_control.total_distance_m == pytest.approx(
+        route.stops[3].route_distance_m
     )
-    params = VehicleParams(bat_max_energy=200000 * 3600.0, solar_area=6.0)
 
-    result = plan_full_tour(route, cfg, DisabledIrradiance(), params=params)
-    plan = result.traces["tour_plan"]
-
-    assert plan.completed_base_route
-    assert plan.loop_distance_m > 0.0
-    assert plan.official_distance_m > plan.base_distance_m
-    assert any(
-        decision.loop_strategy is not None and decision.loop_strategy.actions
-        for decision in plan.checkpoint_decisions
+    first_segment = route.base_segments[0]
+    point = len(first_segment.lat) // 2
+    from_gps = route.route_slice_from_coordinate_to_next_stage(
+        float(first_segment.lat[point]),
+        float(first_segment.lon[point]),
     )
+    assert from_gps.end_stop_id == "edwardsville-il"
+    assert from_gps.start_snap_distance_m < 1.0
+    assert from_gps.total_distance_m < from_control.total_distance_m
+    assert "Stage Point Edwardsville, IL" in from_gps.label
 
 
-def test_segment_completion_uses_clear_feasibility_logs():
-    messages = []
+def test_open_ended_route_rejects_a_start_after_the_final_stage_boundary():
+    route = load_asc_2026_route()
+
+    with pytest.raises(ValueError, match="No ASC Stage Point or finish remains"):
+        route.route_slice_to_next_stage("amarillo-tx")
+
+
+def test_open_ended_scenario_reports_progress_and_checkpoint_hold():
     cfg = SimConfig(
-        route_selection_mode="segment",
-        selected_segment_id="1A",
+        open_ended_route=True,
+        route_selection_mode="stops",
+        selected_start_stop_id="minneapolis-mn",
         use_solcast=False,
         dt=1800.0,
         integration_dt=300.0,
         enable_optional_loops=False,
     )
 
-    result = run_raceday_scenario(cfg, log_fn=messages.append, iter_log_fn=messages.append)
+    result = run_raceday_scenario(cfg, log_fn=lambda _message: None)
+
+    assert result.traces["route_label"] == "Minneapolis, MN to Edwardsville, IL"
+    assert result.final_distance_m > 235_000.0
+    assert result.final_distance_m < result.traces["route_distance_m"][-1]
+    assert result.traces["intermediate_hold_s"] == pytest.approx(cfg.checkpoint_hold_s)
+    assert result.traces["intermediate_hold_events"][0]["name"] == "La Crosse, WI"
+    assert np.isfinite(result.traces["predicted_stop_latitude"])
+    assert np.isfinite(result.traces["predicted_stop_longitude"])
+
+
+def test_control_completion_uses_clear_feasibility_logs():
+    messages = []
+    cfg = SimConfig(
+        route_selection_mode="stops",
+        selected_start_stop_id="minneapolis-mn",
+        selected_end_stop_id="la-crosse-wi",
+        use_solcast=False,
+        dt=1800.0,
+        integration_dt=300.0,
+        enable_optional_loops=False,
+    )
+
+    result = run_raceday_scenario(
+        cfg, log_fn=messages.append, iter_log_fn=messages.append
+    )
 
     assert result.final_distance_m > 235_000.0
     assert any("Searching shortest feasible" in message for message in messages)
-    assert not any("Inequality constraints incompatible" in message for message in messages)
+    assert not any(
+        "Inequality constraints incompatible" in message for message in messages
+    )
+
+
+def test_coordinate_scenario_uses_starting_soc_and_reports_stop_gps():
+    route = load_asc_2026_route()
+    start = route.base_segments[0]
+    cfg = SimConfig(
+        route_selection_mode="coordinates",
+        selected_start_latitude=float(start.lat[0]),
+        selected_start_longitude=float(start.lon[0]),
+        selected_end_latitude=float(start.lat[-1]),
+        selected_end_longitude=float(start.lon[-1]),
+        initial_soc=0.9,
+        use_solcast=False,
+        dt=1800.0,
+        integration_dt=300.0,
+        enable_optional_loops=False,
+    )
+
+    result = run_raceday_scenario(cfg, log_fn=lambda _message: None)
+
+    assert result.traces["Ebat_J"][0] == pytest.approx(
+        0.9 * result.traces["battery_capacity_J"]
+    )
+    assert np.isfinite(result.traces["predicted_stop_latitude"])
+    assert np.isfinite(result.traces["predicted_stop_longitude"])
+    assert result.traces["route_start_distance_m"] is not None
 
 
 def test_downhill_grade_reduces_propulsion_energy():

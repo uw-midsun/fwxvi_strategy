@@ -63,7 +63,9 @@ def test_component_formulas_have_expected_si_units_and_grade_sign():
     )
     assert grade_power(np.array([10.0]), np.deg2rad([-5.0]), 200.0, 9.81)[0] < 0.0
     assert grade_power(np.array([10.0]), np.deg2rad([5.0]), 200.0, 9.81)[0] > 0.0
-    assert np.allclose(solar_power(np.array([-5.0, 0.0, 800.0]), 4.0, 0.25), [0, 0, 800])
+    assert np.allclose(
+        solar_power(np.array([-5.0, 0.0, 800.0]), 4.0, 0.25), [0, 0, 800]
+    )
 
 
 def test_drivetrain_efficiency_is_applied_after_gravity_offsets_road_load():
@@ -89,14 +91,16 @@ def test_drivetrain_efficiency_is_applied_after_gravity_offsets_road_load():
     # Descent: -200 W gravity plus ~100 W rolling gives negative wheel power;
     # half of that is recovered at the battery rather than divided by 0.8.
     expected_wheel = (
-        100.0 * np.cos(angle[1])
-        + 100.0 * 10.0 * np.sin(angle[1]) * speed[1]
+        100.0 * np.cos(angle[1]) + 100.0 * 10.0 * np.sin(angle[1]) * speed[1]
     )
     assert components["P_wheel_W"][1] == pytest.approx(expected_wheel)
     assert components["P_drive_W"][1] == pytest.approx(expected_wheel * 0.5)
 
     no_regen = power_components(
-        speed[1:], angle[1:], np.zeros(1), VehicleParams(**{**params.__dict__, "regen_eff": 0.0})
+        speed[1:],
+        angle[1:],
+        np.zeros(1),
+        VehicleParams(**{**params.__dict__, "regen_eff": 0.0}),
     )
     assert no_regen["P_wheel_W"][0] < 0.0
     assert no_regen["P_drive_W"][0] == pytest.approx(0.0)
@@ -169,11 +173,7 @@ def test_flat_energy_balance_includes_auxiliary_load_and_solar_generation():
 
     rolling_W = params.mass * params.gravity_const * params.C_RR * speed_mps
     drag_W = (
-        0.5
-        * params.air_density
-        * params.drag_coeff
-        * params.front_area
-        * speed_mps**3
+        0.5 * params.air_density * params.drag_coeff * params.front_area * speed_mps**3
     )
     solar_W = params.solar_area * params.panel_eff * ghi_wm2
     expected_net_W = (rolling_W + drag_W) / params.drive_eff + 50.0 - solar_W
@@ -263,9 +263,7 @@ def test_interval_grade_callback_conserves_potential_energy_across_hills():
         * params.gravity_const
         * (elevation(result.final_distance_m) - elevation(0.0))
     )
-    assert np.sum(result.traces["E_grade_J"]) == pytest.approx(
-        expected_grade_energy_J
-    )
+    assert np.sum(result.traces["E_grade_J"]) == pytest.approx(expected_grade_energy_J)
 
 
 def test_terrain_breakpoints_preserve_uphill_downhill_power_nonlinearity():
@@ -274,9 +272,7 @@ def test_terrain_breakpoints_preserve_uphill_downhill_power_nonlinearity():
     elevation_m = np.array([0.0, 50.0, 0.0, 50.0, 0.0])
 
     def interval_grade(start_distance_m, end_distance_m):
-        start_elevation_m = np.interp(
-            start_distance_m, route_distance_m, elevation_m
-        )
+        start_elevation_m = np.interp(start_distance_m, route_distance_m, elevation_m)
         end_elevation_m = np.interp(end_distance_m, route_distance_m, elevation_m)
         sine = (end_elevation_m - start_elevation_m) / (
             end_distance_m - start_distance_m
@@ -362,7 +358,9 @@ def test_simulation_rejects_finite_inputs_that_overflow_the_power_model():
 )
 def test_simulation_rejects_nonphysical_vehicle_parameters(params, message):
     with pytest.raises(ValueError, match=message):
-        simulate([10.0], 1.0, 0.0, _constant_profile(0.0), _constant_profile(0.0), params)
+        simulate(
+            [10.0], 1.0, 0.0, _constant_profile(0.0), _constant_profile(0.0), params
+        )
 
 
 def test_profile_callbacks_may_return_scalars_but_must_return_finite_values():
