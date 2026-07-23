@@ -129,4 +129,9 @@ def test_windows_workflow_runs_tests_before_building_release_artifacts():
     test_position = workflow.index("python -m pytest -q")
     build_position = workflow.index("packaging\\windows\\build.ps1")
     assert "QT_QPA_PLATFORM: offscreen" in workflow
+    assert (
+        "cache-dependency-path: |\n"
+        "            requirements.txt\n"
+        "            pyproject.toml"
+    ) in workflow
     assert test_position < build_position
