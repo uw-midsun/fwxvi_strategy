@@ -1141,9 +1141,7 @@ class MainWindow(QMainWindow):
             "The next ASC Stage Point or finish is the legal boundary, and the "
             "strategy may stop earlier because of time or battery reserve."
         )
-        self.no_endpoint_check.stateChanged.connect(
-            self._on_route_selection_changed
-        )
+        self.no_endpoint_check.stateChanged.connect(self._on_route_selection_changed)
         self.open_ended_hint = self._page_hint(
             "Range mode · Continue toward the next Stage Point and report the "
             "furthest legal stopping location. Mandatory checkpoint holds count "
@@ -1776,9 +1774,7 @@ class MainWindow(QMainWindow):
         speed_kmh = [float(raw_speed_kmh[0])]
         accumulated_hold_s = 0.0
         for boundary in range(1, speed_count + 1):
-            boundary_clock_s = (
-                float(raw_base_clock_s[boundary]) + accumulated_hold_s
-            )
+            boundary_clock_s = float(raw_base_clock_s[boundary]) + accumulated_hold_s
             next_speed_kmh = (
                 float(raw_speed_kmh[boundary])
                 if boundary < speed_count
@@ -1807,17 +1803,13 @@ class MainWindow(QMainWindow):
 
         raw_battery_clock_s = clock_s[:battery_count]
         raw_battery_soc_pct = (
-            battery_J[:battery_count]
-            / max(battery_capacity_J, 1.0e-9)
-            * 100.0
+            battery_J[:battery_count] / max(battery_capacity_J, 1.0e-9) * 100.0
         )
         battery_clock_s = []
         battery_soc_pct = []
         accumulated_hold_s = 0.0
         for boundary in range(battery_count):
-            boundary_clock_s = (
-                float(raw_battery_clock_s[boundary]) + accumulated_hold_s
-            )
+            boundary_clock_s = float(raw_battery_clock_s[boundary]) + accumulated_hold_s
             events = events_by_boundary.get(boundary, [])
             soc_pct = (
                 float(events[0].get("start_soc_J")) / battery_capacity_J * 100.0

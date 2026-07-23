@@ -45,9 +45,7 @@ class OptimizerMathTests(unittest.TestCase):
 
     def test_config_requires_an_exact_horizon_and_reachable_target(self):
         with self.assertRaisesRegex(ValueError, "integer multiple"):
-            validate_optimize_config(
-                OptimizeConfig(dt=3.0, horizon=10.0), self.params
-            )
+            validate_optimize_config(OptimizeConfig(dt=3.0, horizon=10.0), self.params)
 
         with self.assertRaisesRegex(ValueError, "unreachable"):
             validate_optimize_config(
@@ -169,9 +167,7 @@ class OptimizerMathTests(unittest.TestCase):
             target_distance=160.0,
         )
 
-        projected = _project_speeds_to_target(
-            np.asarray([1.0, 1.25, 3.0]), cfg
-        )
+        projected = _project_speeds_to_target(np.asarray([1.0, 1.25, 3.0]), cfg)
 
         self.assertTrue(np.all(projected >= cfg.vmin))
         self.assertTrue(np.all(projected <= cfg.vmax))
@@ -297,9 +293,7 @@ class OptimizerMathTests(unittest.TestCase):
         self.assertTrue(
             all(constraint["type"] == "ineq" for constraint in captured["constraints"])
         )
-        speed_constraint = captured["constraints"][-1]["fun"](
-            np.asarray([1.0, 3.0])
-        )
+        speed_constraint = captured["constraints"][-1]["fun"](np.asarray([1.0, 3.0]))
         self.assertTrue(np.all(speed_constraint >= 0.0))
 
     def test_differential_evolution_is_seeded_and_iteration_capped(self):

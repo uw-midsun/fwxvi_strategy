@@ -105,9 +105,7 @@ def test_windows_builder_accepts_any_supported_python_three_launcher():
 def test_wsl_builder_delegates_to_windows_and_exports_a_runnable_app():
     wrapper_path = WINDOWS_PACKAGING / "build-from-wsl.sh"
     wrapper = wrapper_path.read_text(encoding="utf-8")
-    staging = (WINDOWS_PACKAGING / "build-from-wsl.ps1").read_text(
-        encoding="utf-8"
-    )
+    staging = (WINDOWS_PACKAGING / "build-from-wsl.ps1").read_text(encoding="utf-8")
 
     assert wrapper_path.stat().st_mode & stat.S_IXUSR
     assert "wslpath" in wrapper

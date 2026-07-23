@@ -41,7 +41,9 @@ class SegmentFileSpec:
 
 
 ASC_2026_SEGMENT_FILES: tuple[SegmentFileSpec, ...] = (
-    SegmentFileSpec("Seg1A.gpx", "1A", "Minneapolis, MN", "La Crosse, WI", "checkpoint"),
+    SegmentFileSpec(
+        "Seg1A.gpx", "1A", "Minneapolis, MN", "La Crosse, WI", "checkpoint"
+    ),
     SegmentFileSpec("Seg1B.gpx", "1B", "La Crosse, WI", "Normal, IL", "checkpoint"),
     SegmentFileSpec("Seg1C.gpx", "1C", "Normal, IL", "Edwardsville, IL", "stage_stop"),
     SegmentFileSpec("Seg2D.gpx", "2D", "Edwardsville, IL", "Rolla, MO", "checkpoint"),
@@ -356,9 +358,7 @@ class AscRoute:
         start_stop = self.stop_by_id(start_stop_id)
         if start_stop.route_distance_m is None:
             raise ValueError(f"{start_stop.name} has no base-route distance.")
-        boundary = self.next_stage_boundary_after_distance(
-            start_stop.route_distance_m
-        )
+        boundary = self.next_stage_boundary_after_distance(start_stop.route_distance_m)
         return self.route_slice(start_stop.id, boundary.id)
 
     def route_slice_from_coordinate_to_next_stage(
@@ -381,8 +381,12 @@ class AscRoute:
         end_distance_m = float(boundary.route_distance_m)
         end = RoutePosition(
             route_distance_m=end_distance_m,
-            latitude=float(np.interp(end_distance_m, full_route.distance_m, full_route.lat)),
-            longitude=float(np.interp(end_distance_m, full_route.distance_m, full_route.lon)),
+            latitude=float(
+                np.interp(end_distance_m, full_route.distance_m, full_route.lat)
+            ),
+            longitude=float(
+                np.interp(end_distance_m, full_route.distance_m, full_route.lon)
+            ),
             elevation_m=float(
                 np.interp(end_distance_m, full_route.distance_m, full_route.elevation_m)
             ),
@@ -435,7 +439,9 @@ class AscRoute:
                 return stop
         return None
 
-    def stop_at_distance(self, distance_m: float, tolerance_m: float = 1.0) -> RouteStop | None:
+    def stop_at_distance(
+        self, distance_m: float, tolerance_m: float = 1.0
+    ) -> RouteStop | None:
         """Return a route stop at a cumulative base-route distance, if any."""
         for stop in self.stops:
             if stop.route_distance_m is None:
@@ -462,7 +468,11 @@ class AscRoute:
                     "Unknown",
                 )
                 finish = next(
-                    (stop.name for stop in self.stops if stop.id == segment.end_stop_id),
+                    (
+                        stop.name
+                        for stop in self.stops
+                        if stop.id == segment.end_stop_id
+                    ),
                     "Unknown",
                 )
                 into_segment_km = max(0.0, distance_m - offset) / 1000.0
@@ -517,7 +527,9 @@ def _load_individual_asc_2026_route(route_dir: Path) -> AscRoute:
             description=f"{spec.start_name} to {spec.end_name}",
         )
 
-        start_kind: StopKind = "start" if idx == 0 else stops_by_name[spec.start_name].kind
+        start_kind: StopKind = (
+            "start" if idx == 0 else stops_by_name[spec.start_name].kind
+        )
         start_stop = stops_by_name.get(spec.start_name)
         if start_stop is None:
             start_stop = RouteStop(
@@ -639,9 +651,7 @@ def interpolate_route_slice(
     distance_m = np.arange(0.0, route_slice.total_distance_m, spacing_m)
     if len(distance_m) == 0 or distance_m[-1] < route_slice.total_distance_m:
         distance_m = np.append(distance_m, route_slice.total_distance_m)
-    elevation_m = np.interp(
-        distance_m, route_slice.distance_m, route_slice.elevation_m
-    )
+    elevation_m = np.interp(distance_m, route_slice.distance_m, route_slice.elevation_m)
     return RouteSlice(
         label=route_slice.label,
         start_stop_id=route_slice.start_stop_id,
@@ -688,9 +698,9 @@ def _snap_to_track(
     lengths_sq = np.sum(delta_xy * delta_xy, axis=1)
     projection = np.zeros(len(delta_xy), dtype=float)
     usable = lengths_sq > 1.0e-12
-    projection[usable] = -np.sum(
-        start_xy[usable] * delta_xy[usable], axis=1
-    ) / lengths_sq[usable]
+    projection[usable] = (
+        -np.sum(start_xy[usable] * delta_xy[usable], axis=1) / lengths_sq[usable]
+    )
     projection = np.clip(projection, 0.0, 1.0)
     projected_xy = start_xy + projection[:, None] * delta_xy
     projected_distance_sq = np.sum(projected_xy * projected_xy, axis=1)

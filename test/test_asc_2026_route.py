@@ -177,9 +177,7 @@ def test_gps_points_snap_to_a_forward_official_route_slice():
     )
     assert route_slice.start_snap_distance_m < 1.0
     assert route_slice.end_snap_distance_m < 1.0
-    assert route_slice.total_distance_m == pytest.approx(
-        expected_distance_m, abs=1.0
-    )
+    assert route_slice.total_distance_m == pytest.approx(expected_distance_m, abs=1.0)
     assert route_slice.distance_m[0] == 0.0
     assert np.all(np.diff(route_slice.distance_m) > 0.0)
 
@@ -255,9 +253,7 @@ def test_open_ended_scenario_reports_progress_and_checkpoint_hold():
     assert result.traces["route_label"] == "Minneapolis, MN to Edwardsville, IL"
     assert result.final_distance_m > 235_000.0
     assert result.final_distance_m < result.traces["route_distance_m"][-1]
-    assert result.traces["intermediate_hold_s"] == pytest.approx(
-        cfg.checkpoint_hold_s
-    )
+    assert result.traces["intermediate_hold_s"] == pytest.approx(cfg.checkpoint_hold_s)
     assert result.traces["intermediate_hold_events"][0]["name"] == "La Crosse, WI"
     assert np.isfinite(result.traces["predicted_stop_latitude"])
     assert np.isfinite(result.traces["predicted_stop_longitude"])
@@ -275,11 +271,15 @@ def test_control_completion_uses_clear_feasibility_logs():
         enable_optional_loops=False,
     )
 
-    result = run_raceday_scenario(cfg, log_fn=messages.append, iter_log_fn=messages.append)
+    result = run_raceday_scenario(
+        cfg, log_fn=messages.append, iter_log_fn=messages.append
+    )
 
     assert result.final_distance_m > 235_000.0
     assert any("Searching shortest feasible" in message for message in messages)
-    assert not any("Inequality constraints incompatible" in message for message in messages)
+    assert not any(
+        "Inequality constraints incompatible" in message for message in messages
+    )
 
 
 def test_coordinate_scenario_uses_starting_soc_and_reports_stop_gps():

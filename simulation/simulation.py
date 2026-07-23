@@ -144,7 +144,9 @@ def power_components(
             np.asarray(ghi, dtype=float),
         )
     except ValueError as exc:
-        raise ValueError("Speed, grade, and irradiance must have compatible shapes.") from exc
+        raise ValueError(
+            "Speed, grade, and irradiance must have compatible shapes."
+        ) from exc
     if not np.all(np.isfinite(v)):
         raise ValueError("Speed values must be finite.")
     if np.any(v < 0.0):
@@ -181,7 +183,9 @@ def power_components(
         "P_net_W": P_net,
     }
     if any(not np.all(np.isfinite(values)) for values in components.values()):
-        raise ValueError("Power calculation overflowed; check the speed and parameters.")
+        raise ValueError(
+            "Power calculation overflowed; check the speed and parameters."
+        )
     return components
 
 
@@ -277,7 +281,9 @@ def simulate(
     with np.errstate(over="ignore", invalid="ignore"):
         time_s[1:] = np.cumsum(sub_dt_arr)
     if not np.all(np.isfinite(d)) or not np.all(np.isfinite(time_s)):
-        raise ValueError("Distance/time integration overflowed; check speed and timestep.")
+        raise ValueError(
+            "Distance/time integration overflowed; check speed and timestep."
+        )
     with np.errstate(over="ignore", invalid="ignore"):
         sample_distance_m = d[:-1] + 0.5 * sub_v * sub_dt_arr
         sample_time_s = time_s[:-1] + 0.5 * sub_dt_arr
@@ -483,7 +489,9 @@ def _subdivide_speed_profile(
     try:
         breakpoints = np.asarray(terrain_breakpoints_m, dtype=float)
     except (TypeError, ValueError) as exc:
-        raise ValueError("Terrain breakpoints must be a one-dimensional array.") from exc
+        raise ValueError(
+            "Terrain breakpoints must be a one-dimensional array."
+        ) from exc
     if breakpoints.ndim != 1:
         raise ValueError("Terrain breakpoints must be a one-dimensional array.")
     if not np.all(np.isfinite(breakpoints)):

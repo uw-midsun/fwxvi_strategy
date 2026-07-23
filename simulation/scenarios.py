@@ -210,9 +210,7 @@ def run_raceday_scenario(
     theta_fn.breakpoints_m = dist_m
 
     open_ended_checkpoints = (
-        _intermediate_checkpoints(route, route_slice)
-        if config.open_ended_route
-        else []
+        _intermediate_checkpoints(route, route_slice) if config.open_ended_route else []
     )
 
     def ghi_fn(d, clock_s=None):
@@ -930,13 +928,9 @@ def _intermediate_checkpoints(route, route_slice):
         if (
             stop.kind == "checkpoint"
             and stop.route_distance_m is not None
-            and start_distance_m + 1.0
-            < stop.route_distance_m
-            < end_distance_m - 1.0
+            and start_distance_m + 1.0 < stop.route_distance_m < end_distance_m - 1.0
         ):
-            checkpoints.append(
-                (stop, float(stop.route_distance_m - start_distance_m))
-            )
+            checkpoints.append((stop, float(stop.route_distance_m - start_distance_m)))
     return checkpoints
 
 
@@ -1012,9 +1006,7 @@ def _find_open_ended_route_profile(
             f"Range is checkpoint-limited; planning arrival at {checkpoint.name} "
             "without assuming time to depart after its mandatory hold."
         )
-        moving_window_s = (
-            driving_window_s - cleared_count * config.checkpoint_hold_s
-        )
+        moving_window_s = driving_window_s - cleared_count * config.checkpoint_hold_s
         best_vs, best_obj = _find_route_completion_profile(
             config=config,
             route_distance_m=checkpoint_distance_m,
@@ -1038,9 +1030,7 @@ def _find_open_ended_route_profile(
             initial_soc_J=config.initial_soc * params.bat_max_energy,
         )
         actually_cleared = [
-            item
-            for item in checkpoints
-            if preview.final_distance_m > item[1] + 1.0
+            item for item in checkpoints if preview.final_distance_m > item[1] + 1.0
         ]
         return best_vs, best_obj, actually_cleared
 
@@ -1054,9 +1044,7 @@ def _apply_checkpoint_holds(res, checkpoints, config, params, irradiance):
         return res, []
     distance_m = np.asarray(res.traces.get("distance_m", []), dtype=float)
     clock_s = np.asarray(res.traces.get("clock_s", []), dtype=float)
-    raw_energy_J = np.asarray(
-        res.traces.get("Ebat_raw_J", []), dtype=float
-    ).copy()
+    raw_energy_J = np.asarray(res.traces.get("Ebat_raw_J", []), dtype=float).copy()
     net_energy_J = np.asarray(res.traces.get("E_net_J", []), dtype=float)
     point_count = min(len(distance_m), len(clock_s), len(raw_energy_J))
     if point_count < 2:
@@ -1113,9 +1101,7 @@ def _apply_checkpoint_holds(res, checkpoints, config, params, irradiance):
         )
 
     res.traces["Ebat_raw_J"] = adjusted_raw_J
-    res.traces["Ebat_J"] = np.clip(
-        adjusted_raw_J, 0.0, params.bat_max_energy
-    )
+    res.traces["Ebat_J"] = np.clip(adjusted_raw_J, 0.0, params.bat_max_energy)
     battery_energy_J = adjusted_raw_J[:-1] - adjusted_raw_J[1:]
     res.traces["E_battery_J"] = battery_energy_J
     timestep_s = np.diff(np.asarray(res.traces["time_s"], dtype=float))
@@ -1175,9 +1161,10 @@ def _run_loop_strategy(
         log(f"No optional loops associated with {destination_stop.name}.")
         return
 
-    elapsed_to_base_s = _elapsed_to_distance(
-        res, route_slice.total_distance_m, config.dt
-    ) + elapsed_offset_s
+    elapsed_to_base_s = (
+        _elapsed_to_distance(res, route_slice.total_distance_m, config.dt)
+        + elapsed_offset_s
+    )
     hold_s = (
         config.stage_hold_s
         if destination_stop.kind == "stage_stop"
