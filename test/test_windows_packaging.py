@@ -1,6 +1,7 @@
 """Cross-platform structural checks for Windows distribution files."""
 
 from pathlib import Path
+import os
 import re
 import stat
 import tomllib
@@ -117,7 +118,8 @@ def test_wsl_builder_delegates_to_windows_and_exports_a_runnable_app():
     wrapper = wrapper_path.read_text(encoding="utf-8")
     staging = (WINDOWS_PACKAGING / "build-from-wsl.ps1").read_text(encoding="utf-8")
 
-    assert wrapper_path.stat().st_mode & stat.S_IXUSR
+    if os.name != "nt":
+        assert wrapper_path.stat().st_mode & stat.S_IXUSR
     assert "wslpath" in wrapper
     assert "powershell.exe" in wrapper
     assert "--require-installer" in wrapper
