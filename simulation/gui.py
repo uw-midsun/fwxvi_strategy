@@ -6,10 +6,12 @@ Group: Strategy_XVI
 """
 
 import ctypes
+from dataclasses import replace
 import re
 import sys
 from pathlib import Path
 
+import numpy as np
 from PyQt5.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -24,10 +26,14 @@ from PyQt5.QtWidgets import (
     QCheckBox,
     QPushButton,
     QToolButton,
+    QDoubleSpinBox,
+    QScrollArea,
+    QFrame,
     QTextEdit,
     QTabWidget,
     QSplitter,
     QSizePolicy,
+    QMessageBox,
 )
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QFont, QColor, QIcon, QPainter, QPixmap
@@ -38,10 +44,20 @@ matplotlib.use("Qt5Agg")
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qt5agg import NavigationToolbar2QT as NavigationToolbar
 from matplotlib.figure import Figure
+from matplotlib.patches import Patch
 
-from config import SimConfig
-from simulation import VehicleParams, wh_from_joules
-from scenarios import run_test_scenario, run_raceday_scenario
+if __package__:
+    from .config import SimConfig
+    from .route import load_asc_2026_route, seconds_to_time
+    from .scenarios import run_raceday_scenario, run_test_scenario
+    from .secrets import SecretStoreError, save_solcast_api_key
+    from .simulation import wh_from_joules
+else:  # pragma: no cover - supports running from simulation/
+    from config import SimConfig
+    from route import load_asc_2026_route, seconds_to_time
+    from scenarios import run_raceday_scenario, run_test_scenario
+    from secrets import SecretStoreError, save_solcast_api_key
+    from simulation import wh_from_joules
 
 # Theme definitions
 _DARK_PLOT = {
@@ -64,6 +80,25 @@ _LIGHT_PLOT = {
     "threshold": "red",
     "iter_label": "color: #555; font-size: 11px;",
 }
+
+
+def _redact_error_message(message: str, active_key: str | None = None) -> str:
+    """Defense-in-depth sanitization for text crossing into the GUI log."""
+    sanitized = str(message)
+    if active_key:
+        sanitized = sanitized.replace(active_key, "<redacted>")
+    sanitized = re.sub(
+        r"(?i)(authorization\s*[:=]\s*(?:bearer\s+)?)[^\s,;]+",
+        r"\1<redacted>",
+        sanitized,
+    )
+    sanitized = re.sub(
+        r"(?i)(api_key=)[^&\s]+",
+        r"\1<redacted>",
+        sanitized,
+    )
+    return sanitized
+
 
 _DARK_QSS = """
 QWidget {
@@ -90,6 +125,16 @@ QLineEdit {
     color: #dcdcdc;
 }
 QLineEdit:focus {
+    border: 1px solid #4a9eff;
+}
+QDoubleSpinBox {
+    background-color: #3c3f41;
+    border: 1px solid #555;
+    border-radius: 3px;
+    padding: 2px 4px;
+    color: #dcdcdc;
+}
+QDoubleSpinBox:focus {
     border: 1px solid #4a9eff;
 }
 QComboBox {
@@ -203,6 +248,16 @@ QMenu::indicator {
 """
 
 
+class _NoWheelDoubleSpinBox(QDoubleSpinBox):
+    """Avoid accidental parameter changes while scrolling the settings pane."""
+
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
 class SimulationWorker(QThread):
     """Runs a simulation scenario in a background thread."""
 
@@ -237,7 +292,9 @@ class SimulationWorker(QThread):
                 )
             self.finished_signal.emit(res)
         except Exception as e:
-            self.error_signal.emit(str(e))
+            self.error_signal.emit(
+                _redact_error_message(str(e), self.config.solcast_api_key)
+            )
 
 
 # Main window
@@ -250,10 +307,13 @@ class MainWindow(QMainWindow):
         self.config = SimConfig()
         self.worker = None
         self.last_result = None
+        self.route = None
         self._dark_mode = False
+        self._load_route_metadata()
 
         self._build_ui()
         self._apply_theme(dark=False)
+        self._redraw_elevation_from_selection()
 
     # UI construction
     def _build_ui(self):
@@ -270,6 +330,13 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self._build_run_group())
         left_layout.addStretch()
 
+        self.settings_scroll = QScrollArea()
+        self.settings_scroll.setObjectName("settingsScroll")
+        self.settings_scroll.setWidgetResizable(True)
+        self.settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.settings_scroll.setFrameShape(QFrame.NoFrame)
+        self.settings_scroll.setWidget(left)
+
         right = QSplitter(Qt.Vertical)
         right.addWidget(self._build_plot_area())
         right.addWidget(self._build_log_area())
@@ -277,24 +344,75 @@ class MainWindow(QMainWindow):
         right.setStretchFactor(1, 1)
 
         splitter = QSplitter(Qt.Horizontal)
-        splitter.addWidget(left)
+        splitter.addWidget(self.settings_scroll)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([340, 760])
+        splitter.setSizes([440, 660])
 
         root_layout.addWidget(splitter)
 
     # Config panel
     def _build_config_group(self) -> QGroupBox:
         grp = QGroupBox("Configuration")
-        form = QFormLayout(grp)
+        layout = QVBoxLayout(grp)
+        self.settings_tabs = QTabWidget()
+        self.settings_tabs.setObjectName("settingsTabs")
+        self.settings_tabs.addTab(self._build_run_settings_page(), "Run")
+        self.settings_tabs.addTab(self._build_car_settings_page(), "Car")
+        self.settings_tabs.addTab(self._build_solar_settings_page(), "Solar")
+        layout.addWidget(self.settings_tabs)
+        return grp
+
+    @staticmethod
+    def _parameter_spin(
+        value: float,
+        *,
+        minimum: float,
+        maximum: float,
+        decimals: int,
+        step: float,
+        suffix: str = "",
+        tooltip: str = "",
+    ) -> _NoWheelDoubleSpinBox:
+        spin = _NoWheelDoubleSpinBox()
+        spin.setRange(minimum, maximum)
+        spin.setDecimals(decimals)
+        spin.setSingleStep(step)
+        spin.setValue(value)
+        spin.setKeyboardTracking(False)
+        if suffix:
+            spin.setSuffix(suffix)
+        if tooltip:
+            spin.setToolTip(tooltip)
+        return spin
+
+    def _build_run_settings_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("runSettingsPage")
+        form = QFormLayout(page)
         form.setVerticalSpacing(6)
 
         self.dt_edit = QLineEdit(str(self.config.dt))
-        self.horizon_edit = QLineEdit(str(self.config.horizon))
+        self.integration_dt_edit = QLineEdit(str(self.config.integration_dt))
+        self.planner_speed_edit = QLineEdit(str(self.config.planner_speed_mps))
+        self.tour_days_edit = QLineEdit(str(self.config.tour_max_days))
         form.addRow("Timestep (s):", self.dt_edit)
-        form.addRow("Horizon (s):", self.horizon_edit)
+        form.addRow("Integration step (s):", self.integration_dt_edit)
+        form.addRow("Tour speed (m/s):", self.planner_speed_edit)
+        form.addRow("Tour days:", self.tour_days_edit)
+
+        time_row = QHBoxLayout()
+        self.start_time_combo = QComboBox()
+        self.end_time_combo = QComboBox()
+        self._populate_time_combo(self.start_time_combo, self.config.driving_start_time)
+        self._populate_time_combo(self.end_time_combo, self.config.driving_end_time)
+        time_row.addWidget(QLabel("Start:"))
+        time_row.addWidget(self.start_time_combo)
+        time_row.addSpacing(8)
+        time_row.addWidget(QLabel("End:"))
+        time_row.addWidget(self.end_time_combo)
+        form.addRow("Driving window:", time_row)
 
         # Vmin / Vmax on one row
         v_row = QHBoxLayout()
@@ -318,11 +436,216 @@ class MainWindow(QMainWindow):
         opt_row.addWidget(self.min_soc_edit)
         form.addRow("Optimizer:", opt_row)
 
+        self.loop_check = QCheckBox()
+        self.loop_check.setChecked(self.config.enable_optional_loops)
+        form.addRow("Optional loops:", self.loop_check)
+
+        self.stationary_charging_check = QCheckBox()
+        self.stationary_charging_check.setChecked(
+            self.config.enable_stationary_charging
+        )
+        self.stationary_charging_check.setToolTip(
+            "Apply solar charging during eligible holds and overnight stops"
+        )
+        form.addRow("Stationary charging:", self.stationary_charging_check)
+
+        return page
+
+    def _build_car_settings_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("carSettingsPage")
+        form = QFormLayout(page)
+        form.setVerticalSpacing(6)
+
+        self.vehicle_mass_spin = self._parameter_spin(
+            self.config.vehicle_mass_kg,
+            minimum=1.0,
+            maximum=5000.0,
+            decimals=1,
+            step=1.0,
+            suffix=" kg",
+            tooltip="Total race-ready vehicle mass, including driver",
+        )
+        form.addRow("Total mass:", self.vehicle_mass_spin)
+
+        self.battery_capacity_spin = self._parameter_spin(
+            self.config.battery_capacity_wh / 1000.0,
+            minimum=0.001,
+            maximum=100.0,
+            decimals=4,
+            step=0.1,
+            suffix=" kWh",
+            tooltip="Usable aggregate pack energy; converted internally to joules",
+        )
+        form.addRow("Battery capacity:", self.battery_capacity_spin)
+
+        self.drag_coefficient_spin = self._parameter_spin(
+            self.config.drag_coefficient,
+            minimum=0.0,
+            maximum=2.0,
+            decimals=4,
+            step=0.01,
+            tooltip="Dimensionless aerodynamic drag coefficient (Cd)",
+        )
+        form.addRow("Drag coefficient:", self.drag_coefficient_spin)
+
+        self.frontal_area_spin = self._parameter_spin(
+            self.config.frontal_area_m2,
+            minimum=0.0,
+            maximum=20.0,
+            decimals=3,
+            step=0.01,
+            suffix=" m²",
+            tooltip="Vehicle frontal area used by aerodynamic drag",
+        )
+        form.addRow("Frontal area:", self.frontal_area_spin)
+
+        self.rolling_resistance_spin = self._parameter_spin(
+            self.config.rolling_resistance_coefficient,
+            minimum=0.0,
+            maximum=0.1,
+            decimals=5,
+            step=0.0001,
+            tooltip="Dimensionless tire rolling-resistance coefficient (Crr)",
+        )
+        form.addRow("Rolling resistance:", self.rolling_resistance_spin)
+
+        self.drivetrain_efficiency_spin = self._parameter_spin(
+            self.config.drivetrain_efficiency * 100.0,
+            minimum=0.01,
+            maximum=100.0,
+            decimals=2,
+            step=0.5,
+            suffix=" %",
+            tooltip="Battery-to-wheel efficiency while driving",
+        )
+        form.addRow("Drive efficiency:", self.drivetrain_efficiency_spin)
+
+        self.regenerative_efficiency_spin = self._parameter_spin(
+            self.config.regenerative_efficiency * 100.0,
+            minimum=0.0,
+            maximum=100.0,
+            decimals=2,
+            step=0.5,
+            suffix=" %",
+            tooltip="Wheel-to-battery recovery efficiency on descents",
+        )
+        form.addRow("Regen efficiency:", self.regenerative_efficiency_spin)
+
+        self.auxiliary_power_spin = self._parameter_spin(
+            self.config.auxiliary_power_w,
+            minimum=0.0,
+            maximum=10_000.0,
+            decimals=1,
+            step=10.0,
+            suffix=" W",
+            tooltip="Constant electrical load from telemetry, controls, and accessories",
+        )
+        form.addRow("Auxiliary load:", self.auxiliary_power_spin)
+
+        self.air_density_spin = self._parameter_spin(
+            self.config.air_density_kg_m3,
+            minimum=0.0,
+            maximum=5.0,
+            decimals=3,
+            step=0.01,
+            suffix=" kg/m³",
+            tooltip="Air density used by aerodynamic drag; an advanced environment input",
+        )
+        form.addRow("Air density:", self.air_density_spin)
+
+        return page
+
+    def _build_solar_settings_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("solarSettingsPage")
+        form = QFormLayout(page)
+        form.setVerticalSpacing(6)
+
+        self.solar_array_area_spin = self._parameter_spin(
+            self.config.solar_array_area_m2,
+            minimum=0.0,
+            maximum=20.0,
+            decimals=3,
+            step=0.1,
+            suffix=" m²",
+            tooltip="Active solar-cell area receiving the configured irradiance",
+        )
+        form.addRow("Array area:", self.solar_array_area_spin)
+
+        self.panel_efficiency_spin = self._parameter_spin(
+            self.config.panel_efficiency * 100.0,
+            minimum=0.0,
+            maximum=100.0,
+            decimals=2,
+            step=0.1,
+            suffix=" %",
+            tooltip="Array conversion efficiency from GHI to electrical power",
+        )
+        form.addRow("Panel efficiency:", self.panel_efficiency_spin)
+
         self.solcast_check = QCheckBox()
         self.solcast_check.setChecked(self.config.use_solcast)
-        form.addRow("Use Solcast:", self.solcast_check)
+        self.solcast_check.setToolTip(
+            "Fetch one frozen live forecast snapshot before optimization"
+        )
+        form.addRow("Live Solcast:", self.solcast_check)
 
-        return grp
+        forecast_row = QHBoxLayout()
+        self.race_date_edit = QLineEdit(self.config.race_start_date)
+        self.race_date_edit.setPlaceholderText("YYYY-MM-DD")
+        self.race_timezone_edit = QLineEdit(self.config.race_timezone)
+        self.race_timezone_edit.setPlaceholderText("America/Chicago")
+        forecast_row.addWidget(self.race_date_edit)
+        forecast_row.addWidget(self.race_timezone_edit)
+        form.addRow("Race date / timezone:", forecast_row)
+
+        sampling_row = QHBoxLayout()
+        self.solcast_period_combo = QComboBox()
+        for minutes in (5, 10, 15, 20, 30, 60):
+            self.solcast_period_combo.addItem(f"{minutes} min", minutes)
+        period_idx = self.solcast_period_combo.findData(
+            self.config.solcast_period_minutes
+        )
+        self.solcast_period_combo.setCurrentIndex(max(0, period_idx))
+        self.solcast_spacing_edit = QLineEdit(
+            f"{self.config.solcast_route_spacing_m / 1000.0:g}"
+        )
+        self.solcast_spacing_edit.setToolTip(
+            "Approximate route distance between forecast sites in kilometres"
+        )
+        self.solcast_request_limit_edit = QLineEdit(
+            str(self.config.solcast_max_requests)
+        )
+        self.solcast_request_limit_edit.setToolTip(
+            "Hard cap on live plus forecast requests for one run"
+        )
+        sampling_row.addWidget(self.solcast_period_combo)
+        sampling_row.addWidget(QLabel("km:"))
+        sampling_row.addWidget(self.solcast_spacing_edit)
+        sampling_row.addWidget(QLabel("cap:"))
+        sampling_row.addWidget(self.solcast_request_limit_edit)
+        form.addRow("Solcast sampling:", sampling_row)
+
+        key_row = QHBoxLayout()
+        self.solcast_key_edit = QLineEdit()
+        self.solcast_key_edit.setEchoMode(QLineEdit.Password)
+        self.solcast_key_edit.setClearButtonEnabled(True)
+        self.solcast_key_edit.setPlaceholderText(
+            "Configured — enter to replace"
+            if self.config.solcast_api_key
+            else "Enter API key"
+        )
+        self.save_key_btn = QPushButton("Save securely")
+        self.save_key_btn.setToolTip(
+            "Save in Windows Credential Manager or the desktop credential store"
+        )
+        self.save_key_btn.clicked.connect(self._save_api_key)
+        key_row.addWidget(self.solcast_key_edit, 1)
+        key_row.addWidget(self.save_key_btn)
+        form.addRow("Solcast key:", key_row)
+
+        return page
 
     # Scenario panel
     def _build_scenario_group(self) -> QGroupBox:
@@ -342,10 +665,36 @@ class MainWindow(QMainWindow):
 
         race_tab = QWidget()
         race_layout = QVBoxLayout(race_tab)
-        self.gpx_combo = QComboBox()
-        self._populate_gpx_files()
-        race_layout.addWidget(QLabel("GPX file:"))
-        race_layout.addWidget(self.gpx_combo)
+        self.route_mode_combo = QComboBox()
+        self.route_mode_combo.addItem("Full tour plan", "tour")
+        self.route_mode_combo.addItem("Single base segment", "segment")
+        self.route_mode_combo.addItem("Adjacent stop-to-stop range", "stops")
+        self.route_mode_combo.currentIndexChanged.connect(
+            self._on_route_selection_changed
+        )
+
+        self.segment_combo = QComboBox()
+        self._populate_route_segments()
+        self.segment_combo.currentIndexChanged.connect(self._on_route_selection_changed)
+
+        self.start_stop_combo = QComboBox()
+        self.end_stop_combo = QComboBox()
+        self._populate_route_stops()
+        self.start_stop_combo.currentIndexChanged.connect(
+            self._on_route_selection_changed
+        )
+        self.end_stop_combo.currentIndexChanged.connect(
+            self._on_route_selection_changed
+        )
+
+        race_layout.addWidget(QLabel("Route selection:"))
+        race_layout.addWidget(self.route_mode_combo)
+        race_layout.addWidget(QLabel("Base segment:"))
+        race_layout.addWidget(self.segment_combo)
+        race_layout.addWidget(QLabel("Start stop:"))
+        race_layout.addWidget(self.start_stop_combo)
+        race_layout.addWidget(QLabel("End stop:"))
+        race_layout.addWidget(self.end_stop_combo)
         race_layout.addStretch()
         self.scenario_tabs.addTab(race_tab, "Race Day (GPX)")
 
@@ -354,7 +703,22 @@ class MainWindow(QMainWindow):
         method_row = QHBoxLayout()
         method_row.addWidget(QLabel("Method:"))
         self.method_combo = QComboBox()
-        self.method_combo.addItems(["SLSQP", "Exhaustive"])
+        for label, method in (
+            ("Feasible Completion", "feasible_completion"),
+            ("SLSQP", "SLSQP"),
+            ("COBYLA", "COBYLA"),
+            ("Differential Evolution", "differential_evolution"),
+            ("Exhaustive Grid (Benchmark)", "exhaustive"),
+        ):
+            self.method_combo.addItem(label, method)
+        self._optimizer_tooltip = (
+            "Feasible Completion uses the deterministic route baseline. "
+            "Test scenarios treat it as SLSQP. Exhaustive Grid is limited "
+            "to small benchmark problems."
+        )
+        self.method_combo.setToolTip(self._optimizer_tooltip)
+        self.scenario_tabs.currentChanged.connect(self._update_method_availability)
+        self._update_method_availability()
         method_row.addWidget(self.method_combo)
         layout.addLayout(method_row)
 
@@ -395,9 +759,14 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
 
+        self.plot_tabs = QTabWidget()
+
+        profile_tab = QWidget()
+        profile_layout = QVBoxLayout(profile_tab)
+        profile_layout.setContentsMargins(0, 0, 0, 0)
         self.figure = Figure(figsize=(9, 6))
         self.canvas = FigureCanvas(self.figure)
-        self.toolbar = NavigationToolbar(self.canvas, container)
+        self.toolbar = NavigationToolbar(self.canvas, profile_tab)
 
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -412,8 +781,21 @@ class MainWindow(QMainWindow):
         self.theme_btn.clicked.connect(self._toggle_theme)
         self.toolbar.addWidget(self.theme_btn)
 
-        layout.addWidget(self.toolbar)
-        layout.addWidget(self.canvas)
+        profile_layout.addWidget(self.toolbar)
+        profile_layout.addWidget(self.canvas)
+        self.plot_tabs.addTab(profile_tab, "Strategy")
+
+        elevation_tab = QWidget()
+        elevation_layout = QVBoxLayout(elevation_tab)
+        elevation_layout.setContentsMargins(0, 0, 0, 0)
+        self.elevation_figure = Figure(figsize=(9, 6))
+        self.elevation_canvas = FigureCanvas(self.elevation_figure)
+        self.elevation_toolbar = NavigationToolbar(self.elevation_canvas, elevation_tab)
+        elevation_layout.addWidget(self.elevation_toolbar)
+        elevation_layout.addWidget(self.elevation_canvas)
+        self.plot_tabs.addTab(elevation_tab, "Elevation")
+
+        layout.addWidget(self.plot_tabs)
         return container
 
     # Log area (Results / Iterations)
@@ -449,22 +831,138 @@ class MainWindow(QMainWindow):
         for f in files:
             self.test_file_combo.addItem(f.name, str(f))
 
-    def _populate_gpx_files(self):
-        gpx_dir = Path(__file__).parent.parent / "data" / "asc_24_(temp)"
-        files = sorted(gpx_dir.glob("*.gpx"))
-        for f in files:
-            self.gpx_combo.addItem(f.name, f.name)
+    def _load_route_metadata(self):
+        try:
+            self.route = load_asc_2026_route()
+        except Exception as e:
+            self.route = None
+            self._route_load_error = str(e)
+
+    def _populate_route_segments(self):
+        if self.route is None:
+            self.segment_combo.addItem(
+                f"Route load failed: {getattr(self, '_route_load_error', 'unknown error')}",
+                None,
+            )
+            return
+        for segment_id, label in self.route.segment_labels():
+            self.segment_combo.addItem(label, segment_id)
+        idx = self.segment_combo.findData(self.config.selected_segment_id)
+        if idx >= 0:
+            self.segment_combo.setCurrentIndex(idx)
+
+    def _populate_route_stops(self):
+        if self.route is None:
+            self.start_stop_combo.addItem("Route load failed", None)
+            self.end_stop_combo.addItem("Route load failed", None)
+            return
+        for stop in self.route.stops:
+            self.start_stop_combo.addItem(stop.name, stop.id)
+            self.end_stop_combo.addItem(stop.name, stop.id)
+        start_idx = self.start_stop_combo.findData(self.config.selected_start_stop_id)
+        end_idx = self.end_stop_combo.findData(self.config.selected_end_stop_id)
+        if start_idx >= 0:
+            self.start_stop_combo.setCurrentIndex(start_idx)
+        if end_idx >= 0:
+            self.end_stop_combo.setCurrentIndex(end_idx)
+
+    def _populate_time_combo(self, combo: QComboBox, selected: str):
+        for seconds in range(6 * 3600, 21 * 3600 + 1, 15 * 60):
+            label = seconds_to_time(seconds)
+            combo.addItem(label, label)
+        idx = combo.findData(selected)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
 
     def _apply_config(self):
-        """Read GUI fields back into the SimConfig."""
-        self.config.dt = float(self.dt_edit.text())
-        self.config.horizon = float(self.horizon_edit.text())
-        self.config.vmin = float(self.vmin_edit.text())
-        self.config.vmax = float(self.vmax_edit.text())
-        self.config.max_iter = int(self.max_iter_edit.text())
-        self.config.min_soc = float(self.min_soc_edit.text())
-        self.config.use_solcast = self.solcast_check.isChecked()
-        self.config.gpx_file = self.gpx_combo.currentData() or self.config.gpx_file
+        """Validate a complete GUI snapshot before replacing the active config."""
+        candidate = replace(self.config)
+        candidate.dt = float(self.dt_edit.text())
+        candidate.integration_dt = float(self.integration_dt_edit.text())
+        candidate.planner_speed_mps = float(self.planner_speed_edit.text())
+        candidate.tour_max_days = int(self.tour_days_edit.text())
+        candidate.driving_start_time = self.start_time_combo.currentData()
+        candidate.driving_end_time = self.end_time_combo.currentData()
+        candidate.sync_horizon_to_driving_window()
+        candidate.vmin = float(self.vmin_edit.text())
+        candidate.vmax = float(self.vmax_edit.text())
+        candidate.max_iter = int(self.max_iter_edit.text())
+        candidate.min_soc = float(self.min_soc_edit.text())
+
+        candidate.vehicle_mass_kg = self.vehicle_mass_spin.value()
+        candidate.battery_capacity_wh = self.battery_capacity_spin.value() * 1000.0
+        candidate.drag_coefficient = self.drag_coefficient_spin.value()
+        candidate.frontal_area_m2 = self.frontal_area_spin.value()
+        candidate.rolling_resistance_coefficient = self.rolling_resistance_spin.value()
+        candidate.drivetrain_efficiency = (
+            self.drivetrain_efficiency_spin.value() / 100.0
+        )
+        candidate.regenerative_efficiency = (
+            self.regenerative_efficiency_spin.value() / 100.0
+        )
+        candidate.auxiliary_power_w = self.auxiliary_power_spin.value()
+        candidate.air_density_kg_m3 = self.air_density_spin.value()
+        candidate.solar_array_area_m2 = self.solar_array_area_spin.value()
+        candidate.panel_efficiency = self.panel_efficiency_spin.value() / 100.0
+
+        candidate.use_solcast = self.solcast_check.isChecked()
+        candidate.race_start_date = self.race_date_edit.text().strip()
+        candidate.race_timezone = self.race_timezone_edit.text().strip()
+        candidate.solcast_period_minutes = int(self.solcast_period_combo.currentData())
+        candidate.solcast_route_spacing_m = (
+            float(self.solcast_spacing_edit.text()) * 1000.0
+        )
+        candidate.solcast_max_requests = int(self.solcast_request_limit_edit.text())
+        entered_key = self.solcast_key_edit.text().strip()
+        if entered_key:
+            candidate.solcast_api_key = entered_key
+
+        candidate.enable_optional_loops = self.loop_check.isChecked()
+        candidate.enable_stationary_charging = (
+            self.stationary_charging_check.isChecked()
+        )
+        candidate.route_selection_mode = self.route_mode_combo.currentData()
+        candidate.selected_segment_id = (
+            self.segment_combo.currentData() or candidate.selected_segment_id
+        )
+        candidate.selected_start_stop_id = (
+            self.start_stop_combo.currentData() or candidate.selected_start_stop_id
+        )
+        candidate.selected_end_stop_id = (
+            self.end_stop_combo.currentData() or candidate.selected_end_stop_id
+        )
+        candidate.validate()
+        self.config = candidate
+
+        if entered_key:
+            # setText clears QLineEdit's undo history; clear() leaves secrets
+            # recoverable through Undo on some Qt versions.
+            self.solcast_key_edit.setText("")
+
+    def _save_api_key(self):
+        """Persist a replacement key without ever placing it in GUI logs."""
+        api_key = self.solcast_key_edit.text().strip()
+        if not api_key:
+            QMessageBox.information(
+                self,
+                "Solcast API key",
+                "Enter an API key before saving.",
+            )
+            return
+        try:
+            save_solcast_api_key(api_key)
+        except (ValueError, SecretStoreError) as exc:
+            QMessageBox.critical(self, "Could not save API key", str(exc))
+            return
+
+        self.config.solcast_api_key = api_key
+        self.solcast_key_edit.setText("")
+        self.solcast_key_edit.setPlaceholderText("Configured — enter to replace")
+        QMessageBox.information(
+            self,
+            "Solcast API key",
+            "The API key was saved in your operating system's credential store.",
+        )
 
     def _toggle_theme(self):
         self._apply_theme(dark=not self._dark_mode)
@@ -524,11 +1022,15 @@ class MainWindow(QMainWindow):
 
         # Always update figure background (even before a result is drawn)
         self.figure.patch.set_facecolor(colors["fig_bg"])
+        self.elevation_figure.patch.set_facecolor(colors["fig_bg"])
         self.canvas.setStyleSheet(f"background-color: {colors['fig_bg']};")
+        self.elevation_canvas.setStyleSheet(f"background-color: {colors['fig_bg']};")
         self.canvas.draw()
+        self.elevation_canvas.draw()
 
         if self.last_result is not None:
             self._redraw_plots(self.last_result)
+        self._redraw_elevation_from_selection()
 
     def _set_running(self, running: bool):
         self.run_btn.setEnabled(not running)
@@ -559,16 +1061,21 @@ class MainWindow(QMainWindow):
     def _redraw_plots(self, res):
         colors = _DARK_PLOT if self._dark_mode else _LIGHT_PLOT
 
-        params = VehicleParams()
         dist_km = res.traces["distance_m"] / 1000
         soc_wh = wh_from_joules(res.traces["Ebat_J"])
-        bat_max_wh = wh_from_joules(params.bat_max_energy)
+        battery_capacity_J = res.traces.get("battery_capacity_J")
+        if battery_capacity_J is None:
+            battery_capacity_J = self.config.vehicle_params().bat_max_energy
+        bat_max_wh = wh_from_joules(float(battery_capacity_J))
 
         v = res.traces["v"]
         n = min(len(dist_km), len(v), len(soc_wh))
         dist_km = dist_km[:n]
         v = v[:n]
         soc_wh = soc_wh[:n]
+        dist_km, v, soc_wh, loop_spans = self._append_loop_plot_points(
+            res, dist_km, v, soc_wh
+        )
 
         self.figure.clear()
         self.figure.patch.set_facecolor(colors["fig_bg"])
@@ -576,6 +1083,7 @@ class MainWindow(QMainWindow):
         ax1 = self.figure.add_subplot(2, 1, 1)
         ax1.set_facecolor(colors["ax_bg"])
         ax1.set_title("Optimized Velocity Profile", color=colors["text"])
+        self._draw_loop_spans(ax1, loop_spans)
         ax1.step(dist_km, v, where="post", linewidth=1.5, color=colors["speed_line"])
         ax1.plot(dist_km, v, "o", markersize=4, color=colors["speed_line"])
         ax1.set_ylabel("Speed (m/s)", color=colors["text"])
@@ -586,13 +1094,14 @@ class MainWindow(QMainWindow):
 
         ax2 = self.figure.add_subplot(2, 1, 2, sharex=ax1)
         ax2.set_facecolor(colors["ax_bg"])
-        ax2.set_title("Battery State of Charge", color=colors["text"])
+        ax2.set_title("Battery Energy", color=colors["text"])
+        self._draw_loop_spans(ax2, loop_spans)
         ax2.plot(
             dist_km,
             soc_wh,
             marker="o",
             markersize=4,
-            label="Battery SOC",
+            label="Remaining energy",
             color=colors["soc_line"],
         )
         threshold_wh = self.config.min_soc * bat_max_wh
@@ -603,7 +1112,18 @@ class MainWindow(QMainWindow):
             linewidth=1.5,
             label=f"{self.config.min_soc * 100:.0f}% minimum",
         )
-        ax2.legend(facecolor=colors["ax_bg"], labelcolor=colors["text"])
+        handles, labels = ax2.get_legend_handles_labels()
+        if any(span["kind"] == "regular" for span in loop_spans):
+            handles.append(
+                Patch(facecolor="#f4a261", alpha=0.25, label="Optional loop")
+            )
+        if any(span["kind"] == "extended" for span in loop_spans):
+            handles.append(
+                Patch(facecolor="#ffd166", alpha=0.35, label="Extended loop")
+            )
+        ax2.legend(
+            handles=handles, facecolor=colors["ax_bg"], labelcolor=colors["text"]
+        )
         ax2.set_ylabel("Battery (Wh)", color=colors["text"])
         ax2.set_xlabel("Distance (km)", color=colors["text"])
         ax2.tick_params(colors=colors["text"])
@@ -613,6 +1133,157 @@ class MainWindow(QMainWindow):
 
         self.figure.tight_layout()
         self.canvas.draw()
+
+    def _append_loop_plot_points(self, res, dist_km, v, soc_wh):
+        strategy = res.traces.get("loop_strategy")
+        if strategy is None or not strategy.actions:
+            return dist_km, v, soc_wh, []
+
+        dist_values = list(dist_km)
+        v_values = list(v)
+        soc_values = list(soc_wh)
+        loop_spans = []
+        current_km = float(dist_values[-1]) if dist_values else 0.0
+        current_soc = float(soc_values[-1]) if soc_values else 0.0
+        previous_speed = float(v_values[-1]) if v_values else 0.0
+
+        for action in strategy.actions:
+            start_km = current_km
+            end_km = start_km + action.distance_m / 1000.0
+            current_km = end_km
+            current_soc = float(wh_from_joules(action.final_soc_J))
+            dist_values.extend([start_km, end_km])
+            v_values.extend([action.speed_mps, action.speed_mps])
+            soc_values.extend(
+                [soc_values[-1] if soc_values else current_soc, current_soc]
+            )
+            loop_spans.append(
+                {
+                    "start_km": start_km,
+                    "end_km": end_km,
+                    "kind": action.loop_kind,
+                    "name": action.loop_name,
+                }
+            )
+            previous_speed = action.speed_mps
+
+        if v_values:
+            v_values[-1] = previous_speed
+        return (
+            np.asarray(dist_values, dtype=float),
+            np.asarray(v_values, dtype=float),
+            np.asarray(soc_values, dtype=float),
+            loop_spans,
+        )
+
+    def _draw_loop_spans(self, ax, loop_spans):
+        for span in loop_spans:
+            color = "#ffd166" if span["kind"] == "extended" else "#f4a261"
+            alpha = 0.35 if span["kind"] == "extended" else 0.25
+            ax.axvspan(
+                span["start_km"], span["end_km"], color=color, alpha=alpha, zorder=0
+            )
+
+    def _on_route_selection_changed(self):
+        self._update_method_availability()
+        if hasattr(self, "route_mode_combo"):
+            self._redraw_elevation_from_selection()
+
+    def _update_method_availability(self):
+        """Make clear that full-tour planning uses its dedicated planner."""
+        if not hasattr(self, "method_combo"):
+            return
+        full_tour = (
+            self.scenario_tabs.currentIndex() == 1
+            and self.route_mode_combo.currentData() == "tour"
+        )
+        self.method_combo.setEnabled(not full_tour)
+        if full_tour:
+            self.method_combo.setToolTip(
+                "Full Tour Plan uses the dedicated multi-day tour and loop planner. "
+                "Choose a segment or stop range to use a numerical optimizer."
+            )
+        else:
+            self.method_combo.setToolTip(self._optimizer_tooltip)
+
+    def _current_route_slice(self):
+        if self.route is None:
+            return None
+        mode = self.route_mode_combo.currentData()
+        if mode == "tour":
+            return self.route.route_slice(
+                self.route.stops[0].id, self.route.stops[-1].id
+            )
+        if mode == "stops":
+            start_id = self.start_stop_combo.currentData()
+            end_id = self.end_stop_combo.currentData()
+            if start_id is None or end_id is None:
+                return None
+            return self.route.route_slice(start_id, end_id)
+        segment_id = self.segment_combo.currentData()
+        if segment_id is None:
+            return None
+        return self.route.segment_slice(segment_id)
+
+    def _redraw_elevation_from_selection(self):
+        if not hasattr(self, "elevation_figure"):
+            return
+        colors = _DARK_PLOT if self._dark_mode else _LIGHT_PLOT
+        self.elevation_figure.clear()
+        self.elevation_figure.patch.set_facecolor(colors["fig_bg"])
+
+        try:
+            route_slice = self._current_route_slice()
+        except Exception as e:
+            route_slice = None
+            error = str(e)
+        else:
+            error = None
+
+        if route_slice is None:
+            ax = self.elevation_figure.add_subplot(1, 1, 1)
+            ax.set_facecolor(colors["ax_bg"])
+            ax.text(
+                0.5,
+                0.5,
+                error or "No route selected",
+                ha="center",
+                va="center",
+                color=colors["text"],
+                transform=ax.transAxes,
+            )
+            ax.set_axis_off()
+            self.elevation_canvas.draw()
+            return
+
+        route_slice = route_slice.interpolated(spacing_m=250.0)
+        dist_km = route_slice.distance_m / 1000.0
+        ax1 = self.elevation_figure.add_subplot(2, 1, 1)
+        ax1.set_facecolor(colors["ax_bg"])
+        ax1.set_title(route_slice.label, color=colors["text"])
+        ax1.plot(
+            dist_km, route_slice.elevation_m, color=colors["speed_line"], linewidth=1.3
+        )
+        ax1.set_ylabel("Elevation (m)", color=colors["text"])
+        ax1.tick_params(colors=colors["text"])
+        ax1.grid(True, alpha=0.3, color=colors["grid"])
+
+        ax2 = self.elevation_figure.add_subplot(2, 1, 2, sharex=ax1)
+        ax2.set_facecolor(colors["ax_bg"])
+        ax2.plot(
+            dist_km, route_slice.grade_deg, color=colors["soc_line"], linewidth=1.0
+        )
+        ax2.set_ylabel("Grade (deg)", color=colors["text"])
+        ax2.set_xlabel("Distance (km)", color=colors["text"])
+        ax2.tick_params(colors=colors["text"])
+        ax2.grid(True, alpha=0.3, color=colors["grid"])
+
+        for ax in (ax1, ax2):
+            for spine in ax.spines.values():
+                spine.set_edgecolor(colors["grid"])
+
+        self.elevation_figure.tight_layout()
+        self.elevation_canvas.draw()
 
     # Run handler
     def _on_run(self):
@@ -625,8 +1296,7 @@ class MainWindow(QMainWindow):
             self._log(f"Invalid config value: {e}")
             return
 
-        method_map = {"SLSQP": "SLSQP", "Exhaustive": "exhaustive"}
-        method = method_map[self.method_combo.currentText()]
+        method = self.method_combo.currentData()
 
         is_test = self.scenario_tabs.currentIndex() == 0
         test_path = self.test_file_combo.currentData() if is_test else None

@@ -26,18 +26,141 @@ Race strategy boils down to a single question:
 We address this question by leveraging the route, weather, and solar irradiance data. 
 
 ## Simulator
-Still deciding how this will be implemented... Will either be done with simulink or custom python models (leaning towards this right now)
+
+The Python simulator models aerodynamic drag, rolling resistance, signed road
+grade, propulsion and regenerative efficiency, auxiliary load, solar input, and
+battery state of charge. ASC 2026 GPX elevation is integrated at route terrain
+boundaries so coarse optimizer timesteps do not erase short climbs and descents.
 
 ## Optimizer
-This module is intended to optimize velocity using the simulation model, and we plan to use SciPy for the optimization. As for the Z3 prover, it appears to be better suited for problems such as: “Given logical constraints x, y, and z, what values can they take?” In our case, we aim to minimize SOC as a function of the chosen speed, so the Z3 prover would not be particularly useful. 
 
-# How to run it? 
-```
-cd simulation
+The app offers several complementary speed-profile methods:
+
+- **Feasible Completion** performs a deterministic constant-speed sweep for a
+  dependable route-completion baseline.
+- **SLSQP** is the fast, gradient-based constrained optimizer.
+- **COBYLA** is a derivative-free constrained local optimizer.
+- **Differential Evolution** is a deterministic-seeded global search.
+- **Exhaustive Grid** is a deliberately bounded correctness benchmark for small
+  test problems; it refuses intractable full-race grids instead of silently
+  shortening the horizon.
+
+Every numerical method uses the same speed, distance, and pathwise minimum-SOC
+checks, and returned candidates are simulated again before acceptance.
+Full-tour mode uses its dedicated multi-day checkpoint/loop planner; choose a
+base segment or stop range in the GUI to apply one of the numerical methods.
+
+## Run from source
+
+From the repository root:
+
+Python 3.11 or newer is required.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-python main.py
-````
-Afterwards, you should be able to configure the simulation via terminal. 
+python -m simulation.main
+```
 
-# Notes 
-So... I don't think we have access to Solcast anymore 💀 We could make the whole terminal thing into a GUI! Still have to test if the map visualization works or not. Also need to set up plots. 
+Windows developers can use the equivalent PowerShell commands, or install the
+packaged desktop build described below.
+
+The GUI defaults to the ASC 2026 route data in `data/asc_2026`, with a 9 AM
+to 6 PM driving window, full-tour planning, segment or adjacent-control
+selection, an elevation tab, and live Solcast GHI for the configured race date
+and Central-time route clock. Full-tour mode proposes an end point, models
+checkpoint/stage holds, overnight carryover, and recommends valid optional
+loops when they fit the remaining time and SOC budget. Use Full Tour Plan for
+ranges spanning intermediate controls so their mandatory holds are included.
+
+Configuration is split into **Run**, **Car**, and **Solar** tabs. The Car and
+Solar tabs expose total mass, usable battery capacity, drag coefficient,
+frontal area, rolling resistance, drivetrain and regenerative efficiencies,
+auxiliary load, air density, array area, and panel efficiency. GUI values use
+team-friendly kg, kWh, watts, square metres, and percentages; they are converted
+to the simulator's SI units only after the complete settings snapshot passes
+validation. Stationary charging can also be enabled or disabled from the Run
+tab.
+
+Run tests from the repository root:
+
+```bash
+pip install pytest
+pytest test/ -v
+```
+
+## Live Solcast irradiance
+
+Race-day runs prefetch GHI from Solcast before optimization. Forecasts are
+sampled at a bounded set of route locations, frozen for the complete run, and
+looked up locally by route distance, race day, and time. Solcast period means
+are applied to their averaging intervals rather than treated as instantaneous
+samples. If part of today's simulation has elapsed, recent live estimated
+actuals are merged with the future forecast.
+
+Set the race date, IANA timezone, forecast period, route-site spacing, and
+per-run request cap in the GUI. The app reports the planned request count and
+cache hits. Successful responses are cached for 15 minutes in the current
+user's operating-system cache directory. Cache files contain weather responses
+and non-secret request parameters, never the API key.
+
+Solcast forecasts extend at most 14 days and live estimated actuals cover the
+preceding seven days. Missing credentials, quota/rate errors, network errors,
+or incomplete coverage stop the run with an explicit error; there is no
+synthetic weather fallback. Unchecking **Live Solcast** is an explicit no-solar
+mode and sets GHI to zero. Test CSV/YAML scenarios use their bundled irradiance
+fixtures and never contact Solcast. See the
+[Solcast API documentation](https://docs.solcast.com.au/) for account-specific
+limits and product details.
+
+### API-key storage
+
+The **Solcast key** field in the GUI is masked and saves to the current user's
+operating-system credential store (Windows Credential Manager on Windows). It
+does not write the key into source files or the packaged application.
+
+For local development only, copy `.env.example` to `.env` and set
+`SOLCAST_API_KEY`. Local `.env` files are Git-ignored and excluded from source,
+wheel, portable, and installer builds. An exported `SOLCAST_API_KEY` takes
+precedence over the credential store and `.env` fallback.
+
+Each teammate should use a credential authorized for their account/team use.
+Do not distribute cached Solcast data or derived products outside the usage
+rights of the team's Solcast subscription.
+
+### Windows
+
+Team members can install a per-user desktop build without Python or
+administrator access. Download the installer or portable ZIP from the
+**Windows distributable** GitHub Actions workflow. Developers can build both on
+Windows with:
+
+```powershell
+.\packaging\windows\build.ps1
+```
+
+See [Windows installation and distribution](docs/windows-install.md) for the
+installer, portable build, SmartScreen, and release instructions.
+
+ASC 2026 exact checkpoint close times, earliest release times, stage schedules,
+and route-step details are Route Book data. Those values remain configurable
+until the official Route Book is available in the repository.
+
+## Model status
+
+The simulator now uses the standard first-order longitudinal road-load model:
+aerodynamic drag, rolling resistance, signed grade force, drivetrain efficiency,
+solar input, optional auxiliary load, and battery SOC integration. It is good
+enough for strategy exploration, route timing, and comparing loop decisions.
+
+It is not yet a calibrated race model. The configured minimum SOC is a team
+safety reserve, not an assertion about the official ASC rules. The next
+accuracy step is to fit mass, CdA, rolling resistance, drivetrain efficiency,
+auxiliary load, and array output against telemetry from the car. A
+higher-fidelity version should also add motor efficiency maps, pack
+voltage/current limits, array incidence/temperature effects, wind effects,
+traffic stops, route-specific posted speed limits, and official Route Book
+timing data. The optional-loop chooser is currently greedy rather than a global
+multi-day optimizer, and routine full-tour driving stops conservatively at the
+nominal end-of-day time.

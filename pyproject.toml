@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fwxvi-strategy"
+version = "0.1.0"
+description = "Midnight Sun FWXVI race strategy simulator and optimizer"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+  { name = "University of Waterloo Midnight Sun Solar Car Team" },
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+]
+dynamic = ["dependencies"]
+
+[project.gui-scripts]
+fwxvi-strategy = "simulation.gui:main"
+
+[project.optional-dependencies]
+build = [
+  "pyinstaller>=6.11,<7",
+]
+test = [
+  "pytest>=8,<9",
+]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["simulation", "data", "data.asc_2026"]
+namespaces = true
+
+[tool.setuptools.package-data]
+"data.asc_2026" = ["*.gpx", "README.txt"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }

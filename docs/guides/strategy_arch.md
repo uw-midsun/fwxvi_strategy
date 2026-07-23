@@ -1,194 +1,207 @@
-# Context
-The American Solar Car challenge is a long distance across the US for solar cars! The goal of the strategy team is to find a critical/optimal speed to drive at. We compete in the SOV class:
+# Strategy model and optimization math
 
-> Single-Occupant vehicle teams will be ranked based on Official Distance driven (higher distance is best). Should teams tie on Official Distance, Official Elapsed Time will be used as a tie-breaker to determine ranking (shorter elapsed time is best).
+The strategy problem is to choose a speed profile that maximizes official
+distance while respecting the driving window, route limits, and a
+team-configured battery reserve. If two results cover the same distance, the
+better result is the one that uses less elapsed time or retains more energy,
+depending on the scenario being solved.
 
-Each day, there is a base route that our solar car must complete. At select checkpoints, there is the option to repeatedly drive around in a loop to increase event distance, so if we finish our base route early, this is a great avenue to gain additional distance. Clearly, therefore, the main goal of our solar car’s strategy team will be to maximize distance and minimize time for ASC 2026.
+The configured minimum SOC (20% by default) is an engineering safety reserve.
+It is not encoded as an official ASC rule.
 
-# Defining the Problem Statement
+## Sign convention and units
 
-Our goal is to choose a speed profile that maximizes expected official distance over a time period $[0, t]$, where $t$ is the total driving time allowed for that day. Our constraint is that the battery state of charge (SOC) must remain above 20% at the end of the day.
+The model uses SI units. Forward speed is non-negative, road grade is an angle,
+and positive battery power means discharge. Negative battery power means
+charging.
 
-# Overview of Solar Car Strategy
-
-## Simulation
-
-A good solar car strategy requires a good simulation model. Our current simulation models power lost through the drivetrain and power gained from the solar array.
-
-### Drivetrain
-
-For the drivetrain, we calculate three main power components. Recall that power is force times velocity:
-
-$$
-P = Fv
-$$
-
-Thus, we model rolling resistance, aerodynamic drag, and road grade as:
+For speed $v$ and road angle $\theta$, wheel-side road load is
 
 $$
 \begin{aligned}
-P_{rr} &= C_{rr} m g \, v \\
-P_{drag} &= \frac{1}{2} \rho C_d A v^3 \\
-P_{grade} &= m g \sin(\theta)\, v
+P_{rr} &= C_{rr} m g \cos(\theta) v, \\
+P_{drag} &= \frac{1}{2}\rho C_d A v^3, \\
+P_{grade} &= m g \sin(\theta) v, \\
+P_{wheel} &= P_{rr} + P_{drag} + P_{grade}.
 \end{aligned}
 $$
 
-where:
-- $C_{rr}$ is the rolling resistance coefficient,
-- $m$ is the mass of the vehicle,
-- $g$ is gravitational acceleration,
-- $\rho$ is air density,
-- $C_d$ is the drag coefficient,
-- $A$ is frontal area,
-- $\theta$ is the road grade angle.
+An uphill has positive $P_{grade}$; a downhill has negative $P_{grade}$. The
+three wheel terms are combined before applying drivetrain efficiency, because
+gravity first offsets drag and rolling resistance on a descent:
 
-### Solar Power
+$$
+P_{drive} =
+\begin{cases}
+P_{wheel}/\eta_{drive}, & P_{wheel} \ge 0, \\
+\eta_{regen}P_{wheel}, & P_{wheel} < 0.
+\end{cases}
+$$
 
-For solar power, we use:
+The default regenerative efficiency is zero until the car's real regenerative
+behavior is characterized, but the signed formulation supports a calibrated
+value later.
+
+For non-negative irradiance $G$,
+
+$$
+P_{solar} = A_{solar}\eta_{panel}\max(G,0).
+$$
+
+The net battery-side load is
+
+$$
+P_{net} = P_{drive} + P_{aux} - P_{solar}.
+$$
+
+The GUI exposes each variable vehicle term in these equations: mass, $C_d$,
+frontal area, $C_{rr}$, array area, panel efficiency, usable battery capacity,
+traction and regenerative efficiencies, auxiliary power, and air density.
+Gravity remains an internal physical constant. Efficiencies entered as percent
+and battery capacity entered as kWh are converted to fractions and joules,
+respectively, before the optimizer and every simulation path receive the same
+run-specific parameter snapshot. Result traces retain that snapshot and its
+battery capacity so plots remain correctly scaled even if the next run uses a
+different car setup.
+
+Over an internal integration interval $\delta t$,
+
+$$
+E_{bat,k+1} = \min\left(E_{bat,max},
+E_{bat,k} - P_{net,k}\delta t\right).
+$$
+
+Charging above pack capacity is recorded as curtailed energy. The lower state
+is intentionally not clipped during feasibility calculations, so an optimizer
+cannot hide a reserve violation.
+
+## Route and time integration
+
+Each optimizer decision speed is held for its configured timestep $\Delta t$:
+
+$$
+d_{k+1}=d_k+v_k\Delta t,
+\qquad
+d_N=d_0+\sum_{k=0}^{N-1}v_k\Delta t.
+$$
+
+Energy can be evaluated on smaller internal steps. Irradiance is sampled at the
+midpoint of each internal interval. Route-aware simulations also split at each
+GPX terrain boundary. For an interval from $d_a$ to $d_b$, the effective grade
+is chosen so that
+
+$$
+\sin(\theta_{ab}) = \frac{h(d_b)-h(d_a)}{d_b-d_a}.
+$$
+
+Consequently, integrated gravitational work is exactly
+$mg\,[h(d_b)-h(d_a)]$. Splitting at the original terrain boundaries also
+preserves the nonlinear difference between traction and regenerative losses on
+successive climbs and descents. Missing GPX elevations are interpolated by
+route distance before grades are calculated.
+
+## Live irradiance preparation
+
+Race simulations resolve the configured local race date, one-based tour day,
+and seconds after midnight into UTC. Before any optimizer evaluation, the app
+fetches Solcast GHI at a bounded set of route-distance knots and freezes one
+immutable snapshot. The standard Solcast endpoint serves one location per
+request, so route spacing, location count, and a hard per-run request cap are
+explicit configuration values.
+
+Each Solcast GHI record is a mean over the interval ending at `period_end`.
+Lookup therefore selects the period containing the simulation midpoint rather
+than interpolating between end labels. GHI is linearly interpolated only in the
+route-distance dimension between adjacent forecast locations. Completed
+periods may come from live estimated actuals while future periods come from the
+forecast endpoint. Missing temporal coverage is an error and is never replaced
+with synthetic weather.
+
+Base-route driving uses along-route interpolation. Optional-loop samples use
+inverse-distance interpolation across the nearest prefetched forecast sites at
+the loop GPX midpoint coordinates. This captures weather variation on extended
+loops without spending additional Solcast transactions.
+
+The optimizer and physics callbacks use only the prepared NumPy field; they do
+not perform HTTP requests or parse timestamps. The same frozen snapshot is
+reused for feasibility sweeps, numerical optimization, final simulation,
+optional loops, checkpoint holds, and overnight charging.
+
+## Optimization problem
+
+For a free-distance scenario, the primary objective is
+
+$$
+\max_v \quad d_N,
+$$
+
+with a small final-SOC tie-break that cannot outweigh one metre of distance.
+For a selected route, a deterministic sweep first finds the shortest feasible
+constant-speed completion. A requested numerical optimizer may also test the
+two immediately shorter, constant-infeasible durations under bounded iteration
+caps. It then holds the selected distance and duration fixed and maximizes final
+battery energy.
+
+The bounded earlier-duration search improves the baseline but is not a proof
+that no still-faster variable-speed profile exists. If completion is
+impossible, the fallback returns the furthest pathwise-reserve-safe profile
+found on a bounded constant-speed grid; it likewise does not claim a global
+optimum.
+
+All methods use the same physical constraints:
 
 $$
 \begin{aligned}
-P_{solar} &= A_{solar}\,\eta_{panel}\,G
+v_{min} &\le v_k \le v_{max}, \\
+E_{bat,j} &\ge SOC_{min}E_{bat,max} && \text{for every simulated state }j, \\
+d_N &\le d_{max} && \text{when a route limit applies}, \\
+d_{target} &\le d_N \le d_{target}+\epsilon_d
+&& \text{in route-completion mode}.
 \end{aligned}
 $$
 
-where $\eta_{panel}$ is panel efficiency and $G$ is the estimated irradiance.
+Checking the reserve along the entire trajectory matters: adequate end-of-day
+SOC does not make a profile feasible if the battery fell below reserve earlier.
+Every returned candidate is re-simulated and checked rather than trusting a
+solver's success flag alone.
 
-### Net Battery Power
+## Available methods
 
-To account for drivetrain efficiency, we model the battery-side drivetrain power as:
+- **Feasible Completion**: deterministic constant-speed route baseline.
+- **SLSQP**: bounded, gradient-based constrained local optimization.
+- **COBYLA**: derivative-free constrained local optimization.
+- **Differential Evolution**: seeded population-based global search with a
+  separate iteration cap for predictable GUI runs.
+- **Exhaustive Grid**: complete enumeration on small benchmark problems. It
+  raises an error when the requested grid is too large and never changes the
+  horizon to make a run cheaper.
 
-$$
-\begin{aligned}
-P_{rr,\text{drive}} &= \frac{P_{rr}}{\eta_{drive}} \\
-P_{drag,\text{drive}} &= \frac{P_{drag}}{\eta_{drive}} \\
-P_{grade,\text{drive}} &= \frac{\max(P_{grade}, 0)}{\eta_{drive}}
-\end{aligned}
-$$
+The exhaustive method is useful for verifying local/global methods on compact
+cases. Numerically optimized route slices should normally use the deterministic
+baseline, SLSQP, COBYLA, or Differential Evolution.
 
-Currently, the simulation does not yet account for regenerative braking, which is why the term $\max(P_{grade}, 0)$ is used. In other words, downhill gravitational power is not currently recovered into the battery.
+The GUI's **Full Tour Plan** uses a separate multi-day checkpoint, overnight,
+and optional-loop planner. Numerical velocity-profile methods apply to test
+scenarios, individual base segments, and selected stop-to-stop ranges.
 
-The net battery power draw is then
+## Model limitations and calibration
 
-$$
-P_{net} = P_{rr,\text{drive}} + P_{drag,\text{drive}} + P_{grade,\text{drive}} - P_{solar}
-$$
+This is a first-order strategy model, not yet a validated digital twin. The
+vehicle parameters must be fitted against telemetry before race decisions rely
+on absolute energy predictions. Future fidelity work includes motor efficiency
+maps, pack voltage/current and charge-power limits, array incidence and
+temperature effects, wind effects, traffic/stop uncertainty, and official
+Route Book timing inputs.
 
-Here, positive terms represent battery power consumption, while solar power is subtracted since it offsets battery usage.
+The current optional-loop chooser is a transparent greedy planner based on
+distance per elapsed second, not a proof of the globally best multi-day loop
+sequence. Full-tour planning also stops routine driving at nominal end-of-day;
+ASC's late grace is reserved for finding a safe overnight stop and is not
+treated as free driving time. Route-specific posted speed limits are not yet in
+the GPX data, so the configured global speed bounds are planning assumptions.
+Small gaps between adjacent control-area GPX files are treated as zero-distance
+neutral joins: each segment's internal elevation work is preserved, but unknown
+connector distance is not invented. The Official Route Book remains the source
+of truth for those transitions.
 
-Since power is energy per unit time, over one timestep we have:
-
-$$
-E_{net,k} = P_{net,k}\,\Delta t
-$$
-
-## Optimization
-
-The goal of the optimizer is to choose a speed profile that maximizes total distance traveled.
-
-Let the speed profile be
-
-$$
-v = [v_0, v_1, \dots, v_{N-1}] \in \mathbb{R}^N
-$$
-
-where $N$ is the number of time divisions in the optimization horizon.
-
-For example, if we split a 9-hour driving period into 60-minute intervals, then $N = 9$.
-
-To compute how the car’s position changes over time, we start from the 1st order ODE:
-
-$$
-\frac{dd}{dt} = v(t)
-$$
-
-Using forward Euler integration, distance evolves according to
-
-$$
-d_{k+1} = d_k + v_k \Delta t
-$$
-
-Since our simulation is evaluated at discrete time steps rather than continuous, we approximate this differential equation using the [Forward Euler method](https://math.libretexts.org/Bookshelves/Differential_Equations/Numerically_Solving_Ordinary_Differential_Equations_(Brorson)/01%3A_Chapters/1.02%3A_Forward_Euler_method). Applying Forward Euler with timestep $\delta t$ gives
-
-$$
-d_{k+1} = d_k + v_k \Delta t
-$$
-
-Extrapolating:
-
-$$
-d_N = d_0 + \sum_{k=0}^{N-1} v_k \Delta t
-$$
-
-Thus, maximizing final distance is equivalent to maximizing
-
-$$
-J(v) = d_0 + \sum_{k=0}^{N-1} v_k \Delta t
-$$
-
-Since $d_0$ is constant, this is also equivalent to maximizing
-
-$$
-\sum_{k=0}^{N-1} v_k \Delta t
-$$
-
-In code, however, you may notice us minimizing $-J(v)$, but they are essentially doing the same thing. 
-### Battery Energy Constraint
-
-Recall from the problem statement that SOC must remain above 20% at the end of the day.
-
-At each timestep, battery energy evolves as
-
-$$
-E_{bat,k+1} = E_{bat,k} - E_{net,k}
-$$
-
-or equivalently,
-
-$$
-E_{bat,k+1} = E_{bat,k} - P_{net,k}\,\Delta t
-$$
-
-The state of charge is defined as the remaining battery energy divided by the maximum battery energy:
-
-$$
-SOC_k = \frac{E_{bat,k}}{E_{bat,\max}}
-$$
-
-Therefore, the end-of-day SOC constraint is
-
-$$
-SOC_N \geq 0.2
-$$
-
-or equivalently,
-
-$$
-E_{bat,N} \geq 0.2\,E_{bat,\max}
-$$
-
-## Formal Optimization Problem
-
-More formally, the optimization problem can be written as
-
-$$
-\begin{aligned}
-\min_{v \in \mathbb{R}^N} \quad & -J(v) \\
-\text{with constraints} \quad
-& v_{\min} \leq v_k \leq v_{\max}, \\
-& E_{bat,N} \geq 0.2\,E_{bat,\max}
-\end{aligned}
-$$
-
-### Optimization Methods
-Now there are several ways of optimizing for our problem, we use a gradient based one called [SLSQP](https://docs.scipy.org/doc/scipy/reference/optimize.minimize-slsqp.html). In the future we may try other optimization algorithms. 
-
-
-# Note on Benchmarking
-In the future we will be benchmarking our optimization algorithms. To do this, we will evaluate them on smaller problem instances and compare their results to an [exhaustive search](https://en.wikipedia.org/wiki/Brute-force_search) (Tries every single possible vector). This allows us to determine whether the optimizer converges to the correct solution and how many iterations it requires to reach it.
-
-To bench mark our simulation models, the plan is to get data from the car about speeds driven at versus SOC lost, and tweaking our model until we get similar results to ones observed.
-
-# Implementing it in Code:
-The diagram below serves as a good model to what we do and plan on doing:
-![](../architecture.svg)
+![Implementation architecture](../architecture.svg)

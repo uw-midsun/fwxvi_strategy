@@ -3,7 +3,10 @@ scipy
 matplotlib
 gpxpy
 requests
+platformdirs>=4.2,<5
+tzdata>=2025.2
 pyyaml
 pyqt5
+keyring>=25.6,<26
 mkdocs-material
 mkdocstrings[python]

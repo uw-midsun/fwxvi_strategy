@@ -1,0 +1,13 @@
+include README.md
+include requirements.txt
+recursive-include data/asc_2026 *.gpx README.txt
+recursive-include docs *.md
+recursive-include packaging/windows *.iss *.ps1 *.py *.spec *.txt
+include test/test1.csv
+include test/test1.yaml
+
+exclude .env
+exclude .env.*
+include .env.example
+global-exclude *.py[cod]
+global-exclude __pycache__

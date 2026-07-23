@@ -58,6 +58,7 @@ nav:
   - Home: index.md
   - Guides:
     - Our Math: guides/strategy_arch.md
+    - Windows Installation: windows-install.md
   - API Reference:
       - simulation/: api/simulation.md
 
