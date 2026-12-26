@@ -6,7 +6,8 @@ requests
 platformdirs>=4.2,<5
 tzdata>=2025.2
 pyyaml
-pyqt5
+# PyQt5 5.15.12 aborts in QApplication() on macOS.
+pyqt5==5.15.11
 keyring>=25.6,<26
 mkdocs-material
 mkdocstrings[python]
