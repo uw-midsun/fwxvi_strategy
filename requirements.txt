@@ -6,7 +6,7 @@ requests
 platformdirs>=4.2,<5
 tzdata>=2025.2
 pyyaml
-pyqt5
+pyqt5==5.15.11
 keyring>=25.6,<26
 mkdocs-material
 mkdocstrings[python]

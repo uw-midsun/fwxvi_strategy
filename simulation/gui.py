@@ -35,9 +35,10 @@ from PyQt5.QtWidgets import (
     QTabWidget,
     QSplitter,
     QMessageBox,
+    QShortcut,
 )
 from PyQt5.QtCore import QSettings, Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QFont, QColor, QIcon, QPainter, QPixmap
+from PyQt5.QtGui import QFont, QColor, QIcon, QKeySequence, QPainter, QPixmap
 
 import matplotlib
 
@@ -830,6 +831,10 @@ class _NoWheelDoubleSpinBox(QDoubleSpinBox):
             event.ignore()
 
 
+class RunStopped(Exception):
+    """Raised in the worker thread to end a run the user stopped."""
+
+
 class SimulationWorker(QThread):
     """Runs a simulation scenario in a background thread."""
 
@@ -837,6 +842,7 @@ class SimulationWorker(QThread):
     iter_signal = pyqtSignal(str)
     finished_signal = pyqtSignal(object)
     error_signal = pyqtSignal(str)
+    stopped_signal = pyqtSignal()
 
     def __init__(
         self,
@@ -853,6 +859,18 @@ class SimulationWorker(QThread):
         self.test_path = test_path
         self.constant_drive = constant_drive
 
+    def _raise_if_stopped(self):
+        if self.isInterruptionRequested():
+            raise RunStopped
+
+    def _log(self, message):
+        self._raise_if_stopped()
+        self.log_signal.emit(message)
+
+    def _iter_log(self, message):
+        self._raise_if_stopped()
+        self.iter_signal.emit(message)
+
     def run(self):
         try:
             if self.scenario == "test":
@@ -860,23 +878,26 @@ class SimulationWorker(QThread):
                     self.test_path,
                     self.config,
                     method=self.method,
-                    log_fn=self.log_signal.emit,
-                    iter_log_fn=self.iter_signal.emit,
+                    log_fn=self._log,
+                    iter_log_fn=self._iter_log,
                 )
             elif self.scenario == "raceday":
                 res = run_raceday_scenario(
                     self.config,
                     method=self.method,
-                    log_fn=self.log_signal.emit,
-                    iter_log_fn=self.iter_signal.emit,
+                    log_fn=self._log,
+                    iter_log_fn=self._iter_log,
                 )
             else:
                 res = run_constant_speed_scenario(
                     self.config,
-                    log_fn=self.log_signal.emit,
+                    log_fn=self._log,
                     **self.constant_drive,
                 )
+            self._raise_if_stopped()
             self.finished_signal.emit(res)
+        except RunStopped:
+            self.stopped_signal.emit()
         except Exception as e:
             self.error_signal.emit(
                 _redact_error_message(str(e), self.config.solcast_api_key)
@@ -1759,9 +1780,9 @@ class MainWindow(QMainWindow):
         self.run_btn = QPushButton("Run optimization")
         self.run_btn.setObjectName("runPrimary")
         self.run_btn.setDefault(True)
-        self.run_btn.setShortcut("Ctrl+Return")
         self.run_btn.setToolTip("Calculate the selected strategy (Ctrl+Enter)")
         self.run_btn.clicked.connect(self._on_run)
+        QShortcut(QKeySequence("Ctrl+Return"), self, self.run_btn.click)
 
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setObjectName("stopButton")
@@ -3143,14 +3164,17 @@ class MainWindow(QMainWindow):
         self.worker.iter_signal.connect(self._iter_log)
         self.worker.finished_signal.connect(self._on_finished)
         self.worker.error_signal.connect(self._on_error)
+        self.worker.stopped_signal.connect(self._on_stopped)
         self.worker.start()
 
     def _on_stop(self):
-        if self.worker and self.worker.isRunning():
-            self.worker.terminate()
-            self.worker.wait()
-            self._log("Run stopped by user.")
+        self.worker.requestInterruption()
+        self.stop_btn.setEnabled(False)
+        self.run_status_label.setText("Stopping…")
+
+    def _on_stopped(self):
         self._set_running(False)
+        self._log("Run stopped by user.")
         self.run_status_label.setText("Run stopped · Adjust the setup or try again")
 
     def _on_finished(self, res):
