@@ -1782,7 +1782,6 @@ class MainWindow(QMainWindow):
         self.run_btn.setDefault(True)
         self.run_btn.setToolTip("Calculate the selected strategy (Ctrl+Enter)")
         self.run_btn.clicked.connect(self._on_run)
-        # QPushButton.setText() clears a shortcut set on the button itself.
         QShortcut(QKeySequence("Ctrl+Return"), self, self.run_btn.click)
 
         self.stop_btn = QPushButton("Stop")
