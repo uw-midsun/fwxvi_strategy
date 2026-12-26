@@ -1232,6 +1232,7 @@ def _find_open_ended_route_profile(
     """Maximize legal Stage progress with stop-aware official control timing."""
     checkpoints = _intermediate_checkpoints(route, route_slice)
     applied_checkpoints = []
+    best_legal = None
 
     for _ in range(max(4, 4 * (len(checkpoints) + 1))):
         applied_delay_s = sum(
@@ -1327,6 +1328,19 @@ def _find_open_ended_route_profile(
         checkpoint_delays_s.update(revised_delays_s)
         if delays_stable:
             return best_vs, best_obj, cleared_checkpoints
+        elapsed_s = preview.traces["time_s"][-1] + sum(revised_delays_s.values())
+        if (
+            previous_ids == revised_ids
+            and elapsed_s <= driving_window_s
+            and (best_legal is None or preview.final_distance_m > best_legal[0])
+        ):
+            best_legal = (
+                preview.final_distance_m,
+                best_vs,
+                best_obj,
+                cleared_checkpoints,
+                revised_delays_s,
+            )
         if cleared_count >= len(applied_checkpoints):
             applied_checkpoints = cleared_checkpoints
             continue
@@ -1378,7 +1392,13 @@ def _find_open_ended_route_profile(
         )
         return best_vs, best_obj, actually_cleared
 
-    raise RuntimeError("Open-ended checkpoint planning did not converge.")
+    if best_legal is None:
+        raise RuntimeError("Open-ended checkpoint planning did not converge.")
+    log("Control holds keep changing with arrival time; using the best legal plan.")
+    _, best_vs, best_obj, cleared_checkpoints, delays_s = best_legal
+    checkpoint_delays_s.clear()
+    checkpoint_delays_s.update(delays_s)
+    return best_vs, best_obj, cleared_checkpoints
 
 
 def _checkpoint_events_for_result(res, checkpoints, config):
