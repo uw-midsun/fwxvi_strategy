@@ -7,7 +7,7 @@ on:
       - ".github/workflows/windows-build.yml"
       - "data/asc_2026/**"
       - "packaging/windows/**"
-      - "simulation/**"
+      - "asc/**"
       - "requirements.txt"
       - "pyproject.toml"
   push:

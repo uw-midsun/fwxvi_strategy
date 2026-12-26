@@ -60,7 +60,7 @@ Python 3.11 or newer is required.
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python -m simulation.main
+python -m asc.main
 ```
 
 Windows developers can use the equivalent PowerShell commands, or install the
@@ -200,8 +200,7 @@ accuracy step is to fit mass, CdA, rolling resistance, drivetrain efficiency,
 auxiliary load, and array output against telemetry from the car. A
 higher-fidelity version should also add motor efficiency maps, pack
 voltage/current limits, array incidence/temperature effects, wind effects,
-traffic stops, route-specific posted speed limits, and official Route Book
-timing data. The optional-loop chooser is currently greedy rather than a global
-multi-control optimizer. Race-day state is advanced explicitly by starting a
-new run from the current GPS point, time, and SOC; the app does not maintain a
-multi-day tour timeline.
+traffic stops, and route-specific posted speed limits. The optional-loop chooser
+is currently greedy rather than a global multi-control optimizer. Race-day state
+is advanced explicitly by starting a new run from the current GPS point, time,
+and SOC; the app does not maintain a multi-day tour timeline.

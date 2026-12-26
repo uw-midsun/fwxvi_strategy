@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from simulation.config import SimConfig
-from simulation import secrets
+from asc.config import SimConfig
+from asc import secrets
 
 
 def test_exported_key_takes_precedence(monkeypatch, tmp_path: Path):

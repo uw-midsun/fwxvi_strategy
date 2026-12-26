@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 import numpy as np
 import pytest
 
-from simulation.irradiance import (
+from asc.irradiance import (
     GhiPeriod,
     IrradianceCoverageError,
     PeriodGhiSeries,

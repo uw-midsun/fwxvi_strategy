@@ -23,7 +23,7 @@ if __package__:
     )
     from .secrets import load_solcast_api_key
     from .simulation import VehicleParams
-else:  # pragma: no cover - supports running from simulation/
+else:  # pragma: no cover - supports running from asc/
     from route import (
         ASC_2026_CHECKPOINT_HOLD_S,
         ASC_2026_END_OF_DAY_GRACE_EARLY_S,

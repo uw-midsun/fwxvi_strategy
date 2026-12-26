@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from simulation.optimizer import (
+from asc.optimizer import (
     OPTIMIZATION_METHODS,
     OptimizationInfeasibleError,
     OptimizeConfig,
@@ -17,7 +17,7 @@ from simulation.optimizer import (
     optimize_velocity,
     validate_optimize_config,
 )
-from simulation.simulation import SimResult, VehicleParams, simulate
+from asc.simulation import SimResult, VehicleParams, simulate
 
 
 def _zeros(values, *args):
@@ -214,7 +214,7 @@ class OptimizerMathTests(unittest.TestCase):
             final_soc_J=80.0,
             traces={"Ebat_raw_J": np.asarray([100.0, 40.0, 80.0])},
         )
-        with patch("simulation.optimizer.simulate", return_value=fake_result):
+        with patch("asc.optimizer.simulate", return_value=fake_result):
             evaluation = _ProfileEvaluator(cfg, _zeros, _zeros, params).evaluate(
                 np.asarray([1.0, 1.0])
             )
@@ -250,7 +250,7 @@ class OptimizerMathTests(unittest.TestCase):
             max_iter=4,
         )
         with patch(
-            "simulation.optimizer._import_scipy_optimizers",
+            "asc.optimizer._import_scipy_optimizers",
             return_value=(fake_minimize, object()),
         ):
             speeds, _ = optimize_velocity(
@@ -281,7 +281,7 @@ class OptimizerMathTests(unittest.TestCase):
             max_iter=4,
         )
         with patch(
-            "simulation.optimizer._import_scipy_optimizers",
+            "asc.optimizer._import_scipy_optimizers",
             return_value=(fake_minimize, object()),
         ):
             optimize_velocity(
@@ -320,7 +320,7 @@ class OptimizerMathTests(unittest.TestCase):
             random_seed=42,
         )
         with patch(
-            "simulation.optimizer._import_scipy_optimizers",
+            "asc.optimizer._import_scipy_optimizers",
             return_value=(object(), fake_de),
         ):
             optimize_velocity(
@@ -354,7 +354,7 @@ class OptimizerMathTests(unittest.TestCase):
             soc_objective_weight=0.0,
         )
         with patch(
-            "simulation.optimizer._import_scipy_optimizers",
+            "asc.optimizer._import_scipy_optimizers",
             return_value=(object(), fake_de),
         ):
             speeds, _ = optimize_velocity(

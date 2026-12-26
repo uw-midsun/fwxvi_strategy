@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from simulation.config import SimConfig
-from simulation.scenarios import run_constant_speed_scenario
+from asc.config import SimConfig
+from asc.scenarios import run_constant_speed_scenario
 
 
 def test_flat_constant_speed_check_matches_analytic_road_load():
@@ -104,7 +104,7 @@ def test_gps_constant_speed_check_can_use_solcast_snapshot(monkeypatch):
         return FakeRouteIrradiance()
 
     monkeypatch.setattr(
-        "simulation.scenarios.prepare_route_irradiance",
+        "asc.scenarios.prepare_route_irradiance",
         fake_prepare,
     )
 

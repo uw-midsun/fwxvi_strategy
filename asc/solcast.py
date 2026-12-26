@@ -23,7 +23,7 @@ from platformdirs import user_cache_path
 if __package__:
     from .irradiance import GhiPeriod, PeriodGhiSeries, RaceClock, RouteIrradiance
     from .route import RouteSlice, time_to_seconds
-else:  # pragma: no cover - supports running from simulation/
+else:  # pragma: no cover - supports running from asc/
     from irradiance import GhiPeriod, PeriodGhiSeries, RaceClock, RouteIrradiance
     from route import RouteSlice, time_to_seconds
 

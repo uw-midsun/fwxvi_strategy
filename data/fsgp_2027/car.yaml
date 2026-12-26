@@ -1,0 +1,17 @@
+mass_kg: 300.0
+gravity_mps2: 9.81
+rolling_resistance_coeff: 0.005
+linear_drag_n_per_mps: 0.0
+air_density_kg_per_m3: 1.2
+drag_area_m2: 0.12
+cornering_drag_coeff_n_m2_per_j2: 0.0
+drive_efficiency: 0.95
+regen_efficiency: 0.90
+battery_efficiency: 0.96
+drive_power_max_w: 2000.0
+drive_force_max_n: 220.0
+regen_power_max_w: 2000.0
+regen_force_max_n: 150.0
+brake_force_max_n: 3000.0
+aux_power_w: 0.0
+speed_max_mps: 30.0

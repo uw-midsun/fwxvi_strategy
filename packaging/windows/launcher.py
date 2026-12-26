@@ -23,8 +23,8 @@ def _smoke_test() -> int:
     from PyQt5.QtCore import QSettings, QT_VERSION_STR
     from zoneinfo import ZoneInfo
 
-    from simulation.route import load_asc_2026_route
-    from simulation.solcast import default_cache_dir
+    from asc.route import load_asc_2026_route
+    from asc.solcast import default_cache_dir
 
     route = load_asc_2026_route()
     if not route.base_segments:
@@ -98,7 +98,7 @@ def run() -> int:
             failure_path.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
             return 1
 
-    from simulation.gui import main
+    from asc.gui import main
 
     main()
     return 0

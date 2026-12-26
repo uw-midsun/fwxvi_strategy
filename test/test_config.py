@@ -1,6 +1,6 @@
 import pytest
 
-from simulation.config import SimConfig
+from asc.config import SimConfig
 
 
 @pytest.mark.parametrize(

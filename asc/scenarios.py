@@ -35,7 +35,7 @@ if __package__:
         wh_from_joules,
     )
     from .solcast import prepare_route_irradiance
-else:  # pragma: no cover - supports running from simulation/
+else:  # pragma: no cover - supports running from asc/
     from config import SimConfig
     from irradiance import ConstantIrradiance, DisabledIrradiance
     from loop_strategy import choose_loop_strategy
@@ -82,7 +82,7 @@ def run_test_scenario(
     Args:
         test_path: Path to test file (YAML or CSV).
         config: Simulation configuration.
-        method: A method supported by ``simulation.optimizer``. Route-specific
+        method: A method supported by ``asc.optimizer``. Route-specific
             "feasible_completion" is accepted as an alias for SLSQP here.
         log_fn: Optional callback for log messages (e.g. GUI log). Falls back to print.
         iter_log_fn: Optional callback for per-iteration optimizer messages.
@@ -161,7 +161,7 @@ def run_raceday_scenario(
     Args:
         config: Simulation configuration.
         method: "feasible_completion" for the deterministic constant-speed
-            baseline, or a method supported by ``simulation.optimizer`` to
+            baseline, or a method supported by ``asc.optimizer`` to
             refine the first feasible completion profile.
         log_fn: Optional callback for log messages (e.g. GUI log). Falls back to print.
         iter_log_fn: Optional callback for per-iteration optimizer messages.
@@ -602,7 +602,7 @@ def _require_optimizer() -> None:
                 canonical_optimization_method as _canonical_optimization_method,
                 optimize_velocity as _optimize_velocity,
             )
-        else:  # pragma: no cover - supports running from simulation/
+        else:  # pragma: no cover - supports running from asc/
             from optimizer import (
                 OptimizeConfig as _OptimizeConfig,
                 OptimizationInfeasibleError as _OptimizationInfeasibleError,

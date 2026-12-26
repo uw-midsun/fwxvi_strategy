@@ -15,7 +15,7 @@ def test_project_defines_gui_entrypoint_and_build_extra():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
     assert config["project"]["requires-python"] == ">=3.11"
-    assert config["project"]["gui-scripts"]["fwxvi-strategy"] == ("simulation.gui:main")
+    assert config["project"]["gui-scripts"]["fwxvi-strategy"] == ("asc.gui:main")
     assert any(
         requirement.startswith("pyinstaller")
         for requirement in config["project"]["optional-dependencies"]["build"]
@@ -38,7 +38,7 @@ def test_pyinstaller_manifest_is_allowlisted_and_keyring_aware():
     assert 'collect_submodules("keyring.backends")' in spec
     assert 'copy_metadata("keyring")' in spec
     assert 'collect_data_files("tzdata")' in spec
-    assert '"simulation.solcast"' in spec
+    assert '"asc.solcast"' in spec
     assert 'route_dir = ROOT / "data" / "asc_2026"' in spec
     assert 'route_dir.glob("*.gpx")' in spec
     assert 'route_dir / "README.txt"' in spec

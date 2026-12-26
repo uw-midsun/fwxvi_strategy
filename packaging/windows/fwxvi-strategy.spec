@@ -27,7 +27,7 @@ datas += [
 hiddenimports = collect_submodules("keyring.backends")
 datas += copy_metadata("keyring")
 datas += collect_data_files("tzdata")
-hiddenimports += ["simulation.irradiance", "simulation.solcast"]
+hiddenimports += ["asc.irradiance", "asc.solcast"]
 
 a = Analysis(
     [str(ROOT / "packaging" / "windows" / "launcher.py")],
