@@ -57,10 +57,13 @@ extra_javascript:
 nav:
   - Home: index.md
   - Guides:
-    - Our Math: guides/strategy_arch.md
+    - ASC: guides/asc.md
+    - FSGP: guides/fsgp.md
     - Windows Installation: windows-install.md
   - API Reference:
-      - simulation/: api/simulation.md
+      - asc/: api/asc.md
+      - fsgp/: api/fsgp.md
 
 watch:
-  - simulation
+  - asc
+  - fsgp

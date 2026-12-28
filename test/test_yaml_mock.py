@@ -5,8 +5,8 @@ import numpy as np
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from simulation.mock_data import load_mock_csv
-from simulation.simulation import simulate, VehicleParams
+from asc.mock_data import load_mock_csv
+from asc.simulation import simulate, VehicleParams
 
 
 def test_mock_csv_runs_and_outputs():

@@ -1,4 +1,7 @@
-# Strategy model and optimization math
+# ASC strategy model and optimization math
+
+This page describes the American Solar Challenge planner in `asc/`. The
+[FSGP guide](fsgp.md) describes the lap optimizer for the Formula Sun Grand Prix.
 
 The strategy problem is to choose a speed profile that maximizes official
 distance while respecting the driving window, route limits, and a
@@ -201,8 +204,7 @@ This is a first-order strategy model, not yet a validated digital twin. The
 vehicle parameters must be fitted against telemetry before race decisions rely
 on absolute energy predictions. Future fidelity work includes motor efficiency
 maps, pack voltage/current and charge-power limits, array incidence and
-temperature effects, wind effects, traffic/stop uncertainty, and official
-Route Book timing inputs.
+temperature effects, wind effects, and traffic/stop uncertainty.
 
 The current optional-loop chooser is a transparent greedy planner based on
 distance per elapsed second, not a proof of the globally best multi-control

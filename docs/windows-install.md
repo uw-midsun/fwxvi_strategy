@@ -14,9 +14,9 @@ to install Python.
    required. A Start menu shortcut is created automatically.
 4. Enter the Solcast key through the application's settings. Saved keys use
    Windows Credential Manager and are not written into the installation.
-5. Confirm the race date and `America/Chicago` timezone, then leave **Live
-   Solcast** enabled. The first run needs outbound HTTPS access to
-   `api.solcast.com.au`; later runs may reuse the short-lived per-user cache.
+5. Confirm the race date and `America/Chicago` timezone, then leave **Use live
+   Solcast forecast** checked. The first run needs outbound HTTPS access to
+   `api.solcast.com.au`. Later runs may reuse the short-lived per-user cache.
 
 The installer is not currently code-signed, so Windows SmartScreen may display
 an **Unknown publisher** warning. Verify that the installer came from the team
@@ -31,19 +31,19 @@ ZIP.
 
 The three outputs shown by a complete local build are:
 
-- `FWXVI Strategy/` — the unpacked runnable application used for smoke testing;
-- `FWXVI-Strategy-Portable-<version>.zip` — the same complete application
-  packaged for sharing; and
-- `FWXVI-Strategy-Setup-<version>.exe` — the optional per-user installer.
+- `FWXVI Strategy/` is the unpacked runnable application used for smoke testing.
+- `FWXVI-Strategy-Portable-<version>.zip` is the same application packaged for
+  sharing.
+- `FWXVI-Strategy-Setup-<version>.exe` is the optional per-user installer.
 
 The portable ZIP is intended to be given to teammates or other approved
 testers. They must extract the whole archive before launching the EXE and keep
-all extracted files together. It targets 64-bit Windows and is not currently
-code-signed, so SmartScreen may show an **Unknown publisher** warning.
+all extracted files together. It targets 64-bit Windows, and the same
+SmartScreen warning applies.
 
 ## Build on Windows
 
-The build must run on Windows; PyInstaller does not cross-compile Windows
+The build must run on Windows, because PyInstaller does not cross-compile Windows
 executables from Linux or macOS.
 
 Prerequisites:
@@ -70,15 +70,9 @@ To build only the portable ZIP:
 .\packaging\windows\build.ps1 -SkipInstaller
 ```
 
-Generated files are found in:
-
-- `dist/FWXVI Strategy/` — unpacked application
-- `installer-output/FWXVI-Strategy-Portable-<version>.zip` — portable build
-- `installer-output/FWXVI-Strategy-Setup-<version>.exe` — installer
-
 ## Build from WSL
 
-PyInstaller still runs natively on Windows; the WSL wrapper invokes Windows
+PyInstaller still runs natively on Windows. The WSL wrapper invokes Windows
 PowerShell and Windows Python through WSL interoperability. It stages a clean,
 secret-free source copy on the Windows filesystem, builds and smoke-tests it,
 then removes the temporary source tree.
@@ -97,7 +91,7 @@ From the repository root in WSL:
 
 By default, finished files are copied to
 `C:\Users\<you>\Downloads\FWXVI-Strategy`. The directly runnable application is
-`FWXVI Strategy\FWXVI Strategy.exe`; keep the entire application folder
+`FWXVI Strategy\FWXVI Strategy.exe`. Keep the entire application folder
 together because the EXE uses the adjacent bundled runtime files. The portable
 ZIP is created on every successful build. If Inno Setup is available, the same
 command also creates `FWXVI-Strategy-Setup-<version>.exe`.
@@ -105,7 +99,7 @@ command also creates `FWXVI-Strategy-Setup-<version>.exe`.
 Useful variants:
 
 ```bash
-# Never require Inno Setup; build the runnable app and portable ZIP.
+# Build the runnable app and portable ZIP without Inno Setup.
 ./packaging/windows/build-from-wsl.sh --skip-installer
 
 # Fail unless a setup installer can be created.
@@ -123,7 +117,7 @@ dependencies without triggering Microsoft Store Python's Local AppData path
 virtualization.
 
 Do not add `.env`, an API key, or a local settings export to the PyInstaller data
-list. The application reads secrets at runtime; release artifacts contain no
+list. The application reads secrets at runtime. Release artifacts contain no
 build-machine credentials.
 
 ## Install as a Python application
@@ -134,9 +128,9 @@ environment:
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install .
+python -m pip install -e .
 fwxvi-strategy
 ```
 
-The ASC route data is included in the wheel. Running an editable install is
-still recommended when changing the simulator.
+The `-e` flag makes the launcher run the code in your repository folder. Without it,
+the launcher ignores your code changes and the **Test file** tab has no files to run.

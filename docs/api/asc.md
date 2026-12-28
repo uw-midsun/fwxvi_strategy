@@ -1,58 +1,58 @@
-# simulation/
+# asc/
 
-API reference for the `simulation` package.
+API reference for the `asc` package.
 
-## simulation.simulation
+## asc.simulation
 
 Core physics model and energy simulation.
 
-::: simulation.simulation
+::: asc.simulation
 
-## simulation.optimizer
+## asc.optimizer
 
 Velocity profile optimization.
 
-::: simulation.optimizer
+::: asc.optimizer
 
-## simulation.config
+## asc.config
 
 Runtime configuration management.
 
-::: simulation.config
+::: asc.config
 
-## simulation.scenarios
+## asc.scenarios
 
 Test and race day scenario runners.
 
-::: simulation.scenarios
+::: asc.scenarios
 
-## simulation.mock_data
+## asc.mock_data
 
 YAML-based test data loader for mock scenarios.
 
-::: simulation.mock_data
+::: asc.mock_data
 
-## simulation.route
+## asc.route
 
 ASC 2026 GPX route parsing, GPS-to-route projection, route slicing,
 stop/segment/loop data models, and driving-window helpers.
 
-::: simulation.route
+::: asc.route
 
-## simulation.irradiance
+## asc.irradiance
 
 UTC race-clock conversion and immutable route/time irradiance lookup.
 
-::: simulation.irradiance
+::: asc.irradiance
 
-## simulation.solcast
+## asc.solcast
 
 Authenticated Solcast retrieval, validation, caching, and snapshot preparation.
 
-::: simulation.solcast
+::: asc.solcast
 
-## simulation.loop_strategy
+## asc.loop_strategy
 
 Optional loop strategy selection and loop energy estimation.
 
-::: simulation.loop_strategy
+::: asc.loop_strategy

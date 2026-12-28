@@ -20,7 +20,7 @@ import numpy as np
 
 if __package__:
     from .simulation import SimResult, VehicleParams, simulate
-else:  # pragma: no cover - supports running from simulation/
+else:  # pragma: no cover - supports running from asc/
     from simulation import SimResult, VehicleParams, simulate
 
 

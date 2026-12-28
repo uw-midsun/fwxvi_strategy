@@ -1,13 +1,25 @@
 # MSXVI Strategy
-![](docs/architecture.svg)
-
 ## About
 This repository contains the work of the Midnight Sun ~~Strategy team~~, including code for setting up and interacting with a simulator and optimization algorithms.
+
+The code is split into one package per event:
+
+- **`asc/`** is the desktop app that plans speeds along the American Solar
+  Challenge route. The [ASC guide](docs/guides/asc.md) explains its architecture
+  and math.
+- **`fsgp/`** is the lap optimizer for the Formula Sun Grand Prix. The
+  [FSGP guide](docs/guides/fsgp.md) explains its architecture and math. It is a
+  Python library with no GUI. Its car values are placeholders, and the repository
+  has no Ozarks International Raceway track data yet.
+
+The sections below cover the `asc/` app.
 
 ## FSGP & ASC
 FSGP serves as a qualifying event for ASC. 
 
-    Scoring is based on the highest overall official distance driven or laps completed over the duration of the event with ties being broken by the lowest overall official elapsed time or fastest lap" in other words maximising distance for a fixed time. 
+    "Scoring is based on the highest overall official distance driven or laps completed over the duration of the event with ties being broken by the lowest overall official elapsed time or fastest lap"
+
+The goal is to maximise distance in a fixed time.
 
 If qualified, the objectives of ASC are the following:
 
@@ -15,110 +27,47 @@ If qualified, the objectives of ASC are the following:
     2. To complete as many official miles as possible. (1st Tiebreaker)
     3. To complete the distance in the shortest elapsed time. (2nd Tiebreaker)
 
-Successfully achieving these objectives hinges on two factors: 
+These objectives depend on two factors:
 - designing an efficient solar car (less power out)
 - following an optimal race strategy
 
-Race strategy boils down to a single question:
+Race strategy answers one question:
 
 ### **What speed should we drive at?**
 
-We address this question by leveraging the route, weather, and solar irradiance data. 
-
-## Simulator
-
-The Python simulator models aerodynamic drag, rolling resistance, signed road
-grade, propulsion and regenerative efficiency, auxiliary load, solar input, and
-battery state of charge. ASC 2026 GPX elevation is integrated at route terrain
-boundaries so coarse optimizer timesteps do not erase short climbs and descents.
-
-## Optimizer
-
-The app offers several complementary speed-profile methods:
-
-- **Feasible Completion** performs a deterministic constant-speed sweep for a
-  dependable route-completion baseline.
-- **SLSQP** is the fast, gradient-based constrained optimizer.
-- **COBYLA** is a derivative-free constrained local optimizer.
-- **Differential Evolution** is a deterministic-seeded global search.
-- **Exhaustive Grid** is a deliberately bounded correctness benchmark for small
-  test problems; it refuses intractable full-race grids instead of silently
-  shortening the horizon.
-
-Every numerical method uses the same speed, distance, and pathwise minimum-SOC
-checks, and returned candidates are simulated again before acceptance.
-Race-day planning applies those methods to either one adjacent control interval
-or a GPS-to-GPS slice of the official base route.
+We answer it with route, weather, and solar irradiance data.
 
 ## Run from source
 
-From the repository root:
-
-Python 3.11 or newer is required.
+You need Python 3.11 or newer. From the repository root, install the project and start
+the app:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-python -m simulation.main
+pip install -e ".[test]"
+python -m asc.main
 ```
+
+Keep the `-e` flag. Without it, `pytest` tests an installed copy and ignores your code
+changes.
 
 Windows developers can use the equivalent PowerShell commands, or install the
 packaged desktop build described below.
 
-The GUI defaults to the ASC 2026 route data in `data/asc_2026`, with a 9 AM
-to 6 PM driving window, adjacent-control selection, an elevation tab, and live
-Solcast GHI for the configured race date and Central-time route clock. It also
-accepts start/end GPS coordinates, projects both onto the nearest official base
-route segment, and plans only the forward route slice between them. Starting
-SOC is configurable for plans made from the car's current race position. A GPS
-slice cannot cross an intermediate mandatory control; that control must end the
-run so its hold and updated state become inputs to the next plan.
-
-Each run is intentionally bounded by the selected destination. If the car
-cannot reach it within the driving window and SOC reserve, the planner returns
-the furthest verified-safe partial profile and reports its predicted stopping
-GPS coordinate. Control-to-control runs remain adjacent because intermediate
-mandatory holds require their own timed planning step.
-
-Configuration is split into **Run**, **Car**, and **Solar** tabs. The Car and
-Solar tabs expose total mass, usable battery capacity, drag coefficient,
-frontal area, rolling resistance, drivetrain and regenerative efficiencies,
-auxiliary load, air density, array area, and panel efficiency. GUI values use
-team-friendly kg, kWh, watts, square metres, and percentages; they are converted
-to the simulator's SI units only after the complete settings snapshot passes
-validation. Every one of these vehicle and array parameters is saved to
-per-user persistent application storage as soon as it is edited and restored
-on the next launch. On Windows this uses the current user's registry-backed Qt
-settings, so installed and portable builds share the same values without
-putting settings into the distributable folder. Stationary solar charging
-during modeled mandatory holds and official control waits can also be enabled
-or disabled from the Run tab.
-
-All operator-facing speeds are shown in km/h. The **Speed check** scenario runs
-the same longitudinal physics model at one slider-controlled constant speed,
-then reports SOC loss in percentage points and Wh. It supports a zero-grade
-flat track of a specified distance or a start/end GPS section snapped to the
-official ASC route. Irradiance is always an explicit input: every check can use
-a constant GHI value in W/m², while GPS checks can instead use a frozen Solcast
-route forecast based on the date, time, API key, and sampling settings in the
-Solar tab.
-
 Run tests from the repository root:
 
 ```bash
-pip install pytest
 pytest test/ -v
 ```
 
+To read these docs as a website, with the API reference, run `mkdocs serve` and open
+<http://127.0.0.1:8000>.
+
 ## Live Solcast irradiance
 
-Race-day runs prefetch GHI from Solcast before optimization. Forecasts are
-sampled at a bounded set of route locations, frozen for the complete run, and
-looked up locally by route distance, race day, and time. Solcast period means
-are applied to their averaging intervals rather than treated as instantaneous
-samples. If part of today's simulation has elapsed, recent live estimated
-actuals are merged with the future forecast.
+The app gets its sunlight forecast from Solcast as global horizontal irradiance
+(GHI). GHI is the solar power that reaches one square metre of level ground.
 
 Set the race date, IANA timezone, forecast period, route-site spacing, and
 per-run request cap in the GUI. The app reports the planned request count and
@@ -127,17 +76,20 @@ user's operating-system cache directory. Cache files contain weather responses
 and non-secret request parameters, never the API key.
 
 Solcast forecasts extend at most 14 days and live estimated actuals cover the
-preceding seven days. Missing credentials, quota/rate errors, network errors,
-or incomplete coverage stop the run with an explicit error; there is no
-synthetic weather fallback. Unchecking **Live Solcast** is an explicit no-solar
-mode and sets GHI to zero. Test CSV/YAML scenarios use their bundled irradiance
-fixtures and never contact Solcast. See the
-[Solcast API documentation](https://docs.solcast.com.au/) for account-specific
-limits and product details.
+preceding seven days. Missing credentials, quota/rate errors, network errors, or
+incomplete coverage stop the run with an error. There is no synthetic weather
+fallback.
+
+If you clear **Use live Solcast forecast**, ASC route runs use zero GHI. The other two
+scenarios ignore that checkbox. A **Speed check** uses its own **Irradiance source**
+setting, which starts at a constant 800 W/m². Test files use the irradiance in the file
+and never contact Solcast. See the [Solcast API
+documentation](https://docs.solcast.com.au/) for account-specific limits and
+product details.
 
 ### API-key storage
 
-The **Solcast key** field in the GUI is masked and saves to the current user's
+The **Solcast API key** field in the GUI is masked and saves to the current user's
 operating-system credential store (Windows Credential Manager on Windows). It
 does not write the key into source files or the packaged application.
 
@@ -167,41 +119,13 @@ From WSL, run the native Windows build through the included wrapper:
 ./packaging/windows/build-from-wsl.sh --open
 ```
 
-This uses Windows Python rather than attempting to cross-compile under Linux.
-The runnable application and portable ZIP are written to the Windows user's
-`Downloads\FWXVI-Strategy` folder. A setup installer is also produced when
-Inno Setup 6 is installed on Windows. The portable ZIP is a shareable,
-self-contained trial build: recipients extract the entire archive on a 64-bit
-Windows machine and launch `FWXVI Strategy.exe`; they do not need Python or
-administrator access. Per-user settings and Solcast credentials are not
-included in the ZIP.
-
 See [Windows installation and distribution](docs/windows-install.md) for the
 installer, portable build, SmartScreen, and release instructions.
 
-ASC 2026 checkpoint opening, earliest-release, checkpoint/loop close,
-driving-resumption, Stage opening/close, and Stage start times are encoded from
-the Official Route Book, with the Amarillo opening correction from Route
-Bulletin #3. Official 30-minute checkpoint/Stage loop holds, 5-minute
-post-loop holds, the 7:00 am–8:00 pm non-impound charging window, and the
-9:00 am–6:00 pm nominal Tour day are enforced by the race-day planner. The
-Official Route Book and later Route Bulletins remain the source of truth.
+The race-day planner enforces the ASC 2026 control times in `asc/route.py`. The Official
+Route Book and later Route Bulletins remain the source of truth.
 
 ## Model status
 
-The simulator now uses the standard first-order longitudinal road-load model:
-aerodynamic drag, rolling resistance, signed grade force, drivetrain efficiency,
-solar input, optional auxiliary load, and battery SOC integration. It is good
-enough for strategy exploration, route timing, and comparing loop decisions.
-
-It is not yet a calibrated race model. The configured minimum SOC is a team
-safety reserve, not an assertion about the official ASC rules. The next
-accuracy step is to fit mass, CdA, rolling resistance, drivetrain efficiency,
-auxiliary load, and array output against telemetry from the car. A
-higher-fidelity version should also add motor efficiency maps, pack
-voltage/current limits, array incidence/temperature effects, wind effects,
-traffic stops, route-specific posted speed limits, and official Route Book
-timing data. The optional-loop chooser is currently greedy rather than a global
-multi-control optimizer. Race-day state is advanced explicitly by starting a
-new run from the current GPS point, time, and SOC; the app does not maintain a
-multi-day tour timeline.
+The simulator is not yet a calibrated race model. The
+[ASC guide](docs/guides/asc.md#model-limitations-and-calibration) lists what is missing.

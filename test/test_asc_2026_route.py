@@ -2,10 +2,10 @@ import numpy as np
 import pytest
 from types import SimpleNamespace
 
-from simulation.config import SimConfig
-from simulation.irradiance import ConstantIrradiance
-from simulation.loop_strategy import choose_loop_strategy
-from simulation.route import (
+from asc.config import SimConfig
+from asc.irradiance import ConstantIrradiance
+from asc.loop_strategy import choose_loop_strategy
+from asc.route import (
     ASC_2026_CHECKPOINT_HOLD_S,
     ASC_2026_LOOP_HOLD_S,
     ASC_2026_MAX_SPEED_MPS,
@@ -14,7 +14,7 @@ from simulation.route import (
     load_asc_2026_route,
     time_to_seconds,
 )
-from simulation.scenarios import (
+from asc.scenarios import (
     _checkpoint_events_for_result,
     _charge_at_position,
     _effective_driving_end_clock_s,
@@ -22,7 +22,7 @@ from simulation.scenarios import (
     _validate_official_start_floor,
     run_raceday_scenario,
 )
-from simulation.simulation import VehicleParams, simulate
+from asc.simulation import VehicleParams, simulate
 
 
 def _no_sun(clock_s):

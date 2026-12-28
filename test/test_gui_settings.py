@@ -15,8 +15,8 @@ from PyQt5.QtWidgets import (
     QToolButton,
 )
 
-from simulation import gui
-from simulation.loop_strategy import LoopAction, LoopStrategyResult
+from asc import gui
+from asc.loop_strategy import LoopAction, LoopStrategyResult
 
 
 @pytest.fixture(autouse=True)

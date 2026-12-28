@@ -12,10 +12,10 @@ import numpy as np
 import pytest
 import requests
 
-from simulation.config import SimConfig
-from simulation.irradiance import GhiPeriod
-from simulation.route import RouteSlice
-from simulation.solcast import (
+from asc.config import SimConfig
+from asc.irradiance import GhiPeriod
+from asc.route import RouteSlice
+from asc.solcast import (
     FORECAST_PATH,
     LIVE_PATH,
     SolcastClient,

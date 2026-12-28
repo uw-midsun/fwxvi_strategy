@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from simulation.simulation import (
+from asc.simulation import (
     VehicleParams,
     drag_power,
     grade_power,

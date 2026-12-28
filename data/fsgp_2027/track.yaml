@@ -1,0 +1,7 @@
+name: OIR racing line
+geometry_file: null
+cell_length_m: 10.0
+elevation_smoothing_m: 60.0
+curvature_smoothing_m: 30.0
+speed_limit_mps: null
+closed: true

@@ -18,7 +18,7 @@ if __package__:
         VehicleParams,
         power_components,
     )
-else:  # pragma: no cover - supports running from simulation/
+else:  # pragma: no cover - supports running from asc/
     from route import OptionalLoop, interval_grade_angles
     from simulation import (
         VehicleParams,

@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from simulation.loop_strategy import choose_loop_strategy, estimate_loop_energy
-from simulation.route import OptionalLoop, RouteTrack
-from simulation.simulation import VehicleParams
+from asc.loop_strategy import choose_loop_strategy, estimate_loop_energy
+from asc.route import OptionalLoop, RouteTrack
+from asc.simulation import VehicleParams
 
 
 def _track(grade_deg):

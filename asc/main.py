@@ -7,7 +7,7 @@ Group: Strategy_XVI
 
 if __package__:
     from .gui import main
-else:  # pragma: no cover - supports running from simulation/
+else:  # pragma: no cover - supports running from asc/
     from gui import main
 
 if __name__ == "__main__":

@@ -5,16 +5,16 @@ from unittest.mock import patch
 
 import numpy as np
 
-from simulation.config import SimConfig
-from simulation.optimizer import OptimizationInfeasibleError
-import simulation.scenarios as scenarios_module
-from simulation.scenarios import (
+from asc.config import SimConfig
+from asc.optimizer import OptimizationInfeasibleError
+import asc.scenarios as scenarios_module
+from asc.scenarios import (
     _elapsed_to_distance,
     _find_route_completion_profile,
     _loop_planning_speed,
     _selected_route_slice,
 )
-from simulation.simulation import SimResult, VehicleParams, simulate
+from asc.simulation import SimResult, VehicleParams, simulate
 
 
 def _zeros(values, *args):

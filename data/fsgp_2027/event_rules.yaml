@@ -1,0 +1,11 @@
+name: FSGP 2027
+timezone: America/Chicago
+event_days: null
+track_open_s: null
+track_close_s: null
+charging_windows_s: null
+initial_state_of_charge: null
+lap_counts_only_if_finished_before_close: null
+driver_max_continuous_s: null
+driver_change_min_s: null
+speed_max_mps: null

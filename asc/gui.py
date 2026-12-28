@@ -58,7 +58,7 @@ if __package__:
         run_test_scenario,
     )
     from .secrets import SecretStoreError, save_solcast_api_key
-else:  # pragma: no cover - supports running from simulation/
+else:  # pragma: no cover - supports running from asc/
     from config import SimConfig
     from route import load_asc_2026_route, seconds_to_time
     from scenarios import (
