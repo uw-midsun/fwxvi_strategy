@@ -28,7 +28,7 @@ build = [
 ]
 test = [
   "pytest>=8,<9",
-  "cvxpy>=1.5,<2",
+  "cvxpy>=1.5,<2; sys_platform != 'win32'",
 ]
 
 [tool.setuptools]
