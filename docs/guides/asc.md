@@ -1,4 +1,7 @@
-# Strategy model and optimization math
+# ASC strategy model and optimization math
+
+This page describes the American Solar Challenge planner in `asc/`. The
+[FSGP guide](fsgp.md) describes the lap optimizer for the Formula Sun Grand Prix.
 
 The strategy problem is to choose a speed profile that maximizes official
 distance while respecting the driving window, route limits, and a

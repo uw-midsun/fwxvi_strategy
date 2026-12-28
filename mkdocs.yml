@@ -57,8 +57,8 @@ extra_javascript:
 nav:
   - Home: index.md
   - Guides:
-    - Our Math: guides/strategy_arch.md
-    - Lap optimizer (FSGP 2027): guides/lap_optimizer.md
+    - ASC: guides/asc.md
+    - FSGP: guides/fsgp.md
     - Windows Installation: windows-install.md
   - API Reference:
       - asc/: api/asc.md

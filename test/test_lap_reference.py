@@ -96,6 +96,20 @@ def test_reference_case4c_forced_profiles(ref4):
     assert optimal < lift < on_regen < on_brakes
 
 
+@pytest.mark.parametrize("shift_m", [-100.0, 100.0])
+def test_coasting_100_m_early_or_late_costs_little(ref4, shift_m):
+    _, sim, r, cost = ref4
+    shifted = sim.run(
+        [
+            Phase("hold", until_x_m=r.switch_x_m[0] + shift_m),
+            Phase("coast", until_v_mps=V, direction=-1),
+            Phase("hold"),
+        ],
+        V,
+    )
+    assert 0.0 < shifted.cost_j - cost < 100.0
+
+
 def test_dp_matches_reference_case4(ref4):
     track, _, _, cost = ref4
     sol = solve_lap(track, CAR, LAM)
